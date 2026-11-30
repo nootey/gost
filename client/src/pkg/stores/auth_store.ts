@@ -16,8 +16,6 @@ export const useAuthStore = defineStore("auth", {
         isAuthenticated: (s) => s.authenticated,
         isInitialized: (s) => s.initialized,
         isValidated: (s) => !!s.user?.email_confirmed,
-        isAdmin: (s) => s.user?.role?.name == "super-admin" || s.user?.role?.name == "admin",
-        isSuperAdmin: (s) => s.user?.role?.name == "super-admin",
     },
     actions: {
         async login(form: AuthForm) {

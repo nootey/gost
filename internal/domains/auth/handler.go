@@ -83,6 +83,7 @@ func (h *AuthHandler) Login(w http.ResponseWriter, r *http.Request) {
 		ID:          user.ID,
 		Email:       user.Email,
 		DisplayName: user.DisplayName,
+		Permissions: user.Permissions,
 	})
 }
 
@@ -194,6 +195,7 @@ func (h *AuthHandler) GetMe(w http.ResponseWriter, r *http.Request) {
 		ID:          user.ID,
 		Email:       user.Email,
 		DisplayName: user.DisplayName,
+		Permissions: user.Permissions,
 	})
 }
 

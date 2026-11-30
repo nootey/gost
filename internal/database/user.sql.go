@@ -7,6 +7,7 @@ package database
 
 import (
 	"context"
+	"database/sql"
 )
 
 const confirmUserEmail = `-- name: ConfirmUserEmail :exec
@@ -22,7 +23,7 @@ func (q *Queries) ConfirmUserEmail(ctx context.Context, id int64) error {
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (email, password, display_name, role_id)
 VALUES ($1, $2, $3, $4)
-    RETURNING id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at
+    RETURNING id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at, storage_limit_bytes
 `
 
 type CreateUserParams struct {
@@ -50,6 +51,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.StorageLimitBytes,
 	)
 	return i, err
 }
@@ -75,7 +77,7 @@ func (q *Queries) GetDefaultRole(ctx context.Context) (Role, error) {
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at FROM users
+SELECT id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at, storage_limit_bytes FROM users
 WHERE email = $1 AND deleted_at IS NULL
 `
 
@@ -92,12 +94,13 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.StorageLimitBytes,
 	)
 	return i, err
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at FROM users
+SELECT id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at, storage_limit_bytes FROM users
 WHERE id = $1 AND deleted_at IS NULL
 `
 
@@ -114,6 +117,7 @@ func (q *Queries) GetUserByID(ctx context.Context, id int64) (User, error) {
 		&i.CreatedAt,
 		&i.UpdatedAt,
 		&i.DeletedAt,
+		&i.StorageLimitBytes,
 	)
 	return i, err
 }
@@ -178,6 +182,44 @@ func (q *Queries) SaveUserSettings(ctx context.Context, arg SaveUserSettingsPara
 		&i.ShowExtensions,
 		&i.UpdatedAt,
 		&i.Use24HourClock,
+	)
+	return i, err
+}
+
+const setStorageLimit = `-- name: SetStorageLimit :one
+UPDATE users SET storage_limit_bytes = $1, updated_at = NOW()
+WHERE users.id = $2
+  AND users.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM role_permissions rp
+    JOIN permissions p ON p.id = rp.permission_id
+    WHERE rp.role_id = users.role_id
+      AND p.name = 'root_access'
+  )
+RETURNING id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at, storage_limit_bytes
+`
+
+type SetStorageLimitParams struct {
+	StorageLimitBytes sql.NullInt64 `json:"storage_limit_bytes"`
+	ID                int64         `json:"id"`
+}
+
+// A null limit removes it. A root user, whose role has root_access, stays out, like in the users list: no admin
+// manages it.
+func (q *Queries) SetStorageLimit(ctx context.Context, arg SetStorageLimitParams) (User, error) {
+	row := q.db.QueryRowContext(ctx, setStorageLimit, arg.StorageLimitBytes, arg.ID)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.Password,
+		&i.DisplayName,
+		&i.EmailConfirmed,
+		&i.RoleID,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+		&i.DeletedAt,
+		&i.StorageLimitBytes,
 	)
 	return i, err
 }

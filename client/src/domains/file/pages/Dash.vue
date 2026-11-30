@@ -61,6 +61,12 @@ const SLICE_GAP = 0.35;
 const COUNT_FORMAT = new Intl.NumberFormat();
 const SHARE_FORMAT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 0 });
 
+// What the storage card measures, by whether the user has a storage limit.
+const CAPACITY_LABELS: Record<`${boolean}`, string> = {
+    true: "storage limit",
+    false: "total space",
+};
+
 const fileStore = useFileStore();
 const toastStore = useToastStore();
 const settingsStore = useSettingsStore();
@@ -71,14 +77,31 @@ const loading = ref<boolean>(true);
 
 const totalBytes = computed<number>(() => dashboard.value?.disk.total_bytes ?? 0);
 const freeBytes = computed<number>(() => dashboard.value?.disk.free_bytes ?? 0);
+const limitBytes = computed<number | null>(() => dashboard.value?.storage_limit_bytes ?? null);
+const usedBytes = computed<number>(
+    () => (dashboard.value?.files.size_bytes ?? 0) + (dashboard.value?.trash.size_bytes ?? 0),
+);
+
+// With a storage limit the card measures the limit, not the disk. The disk can still fill up first, so the space left
+// is the smaller of the two.
+const capacityBytes = computed<number>(() => limitBytes.value ?? totalBytes.value);
+const availableBytes = computed<number>(() => {
+    if (limitBytes.value === null) return freeBytes.value;
+    return Math.max(0, Math.min(limitBytes.value - usedBytes.value, freeBytes.value));
+});
+const takenBytes = computed<number>(() => {
+    if (limitBytes.value === null) return totalBytes.value - freeBytes.value;
+    return usedBytes.value;
+});
+const capacityLabel = computed<string>(() => CAPACITY_LABELS[`${limitBytes.value !== null}`]);
 
 // The free space is the empty track of the bar, so the blocks are the used parts only. Other data is what the disk
-// holds besides this user's files and trash, and the space it keeps for root.
+// holds besides this user's files and trash, and the space it keeps for root. A limit counts only the user's own
+// bytes, so other data stays off the bar then.
 const usedParts = computed<StoragePart[]>(() => {
     const data = dashboard.value;
     if (!data) return [];
-    const other = Math.max(0, totalBytes.value - freeBytes.value - data.files.size_bytes - data.trash.size_bytes);
-    return [
+    const parts: StoragePart[] = [
         {
             label: "Your files",
             color: "var(--chart-files)",
@@ -93,21 +116,24 @@ const usedParts = computed<StoragePart[]>(() => {
             bytes: data.trash.size_bytes,
             detail: itemsLabel(data.trash),
         },
-        {
+    ];
+    if (limitBytes.value === null) {
+        parts.push({
             label: "Other data",
             color: "var(--chart-other)",
             swatch: "bg-chart-other",
-            bytes: other,
+            bytes: Math.max(0, totalBytes.value - freeBytes.value - usedBytes.value),
             detail: "Everything else on this disk",
-        },
-    ];
+        });
+    }
+    return parts;
 });
 
 const meterValues = computed<MeterItem[]>(() =>
     usedParts.value.map((part) => ({ label: part.label, color: part.color, value: part.bytes })),
 );
 
-const usedLabel = computed<string>(() => shareLabel(totalBytes.value - freeBytes.value, totalBytes.value));
+const usedLabel = computed<string>(() => shareLabel(takenBytes.value, capacityBytes.value));
 
 const kindRows = computed<KindRow[]>(() => {
     const data = dashboard.value;
@@ -208,12 +234,12 @@ onMounted(getData);
                     <template v-if="dashboard">
                         <p class="flex flex-wrap items-baseline gap-x-2">
                             <span class="text-4xl font-semibold tracking-tight text-fg">
-                                {{ vueHelper.formatBytes(freeBytes) }}
+                                {{ vueHelper.formatBytes(availableBytes) }}
                             </span>
                             <span class="text-base font-medium text-fg-muted">available</span>
                         </p>
                         <p class="text-sm text-fg-muted">
-                            of {{ vueHelper.formatBytes(totalBytes) }} total space · {{ usedLabel }} used
+                            of {{ vueHelper.formatBytes(capacityBytes) }} {{ capacityLabel }} · {{ usedLabel }} used
                         </p>
                     </template>
                     <div v-else-if="loading" class="flex flex-col gap-2 pt-1">
@@ -225,8 +251,8 @@ onMounted(getData);
                 <template v-if="dashboard">
                     <MeterGroup
                         :value="meterValues"
-                        :max="Math.max(totalBytes, 1)"
-                        aria-label="Disk use"
+                        :max="Math.max(capacityBytes, 1)"
+                        aria-label="Storage use"
                         :pt="{ meters: { class: 'gap-0.5 overflow-hidden rounded-full bg-inset' } }"
                     >
                         <template #label>
@@ -248,7 +274,7 @@ onMounted(getData);
                                             {{ vueHelper.formatBytes(part.bytes) }}
                                         </span>
                                         <span class="text-xs tabular-nums text-fg-subtle">
-                                            {{ shareLabel(part.bytes, totalBytes) }}
+                                            {{ shareLabel(part.bytes, capacityBytes) }}
                                         </span>
                                     </span>
                                 </li>
@@ -261,10 +287,10 @@ onMounted(getData);
                                     </span>
                                     <span class="flex shrink-0 flex-col items-end">
                                         <span class="text-sm font-medium tabular-nums text-fg">
-                                            {{ vueHelper.formatBytes(freeBytes) }}
+                                            {{ vueHelper.formatBytes(availableBytes) }}
                                         </span>
                                         <span class="text-xs tabular-nums text-fg-subtle">
-                                            {{ shareLabel(freeBytes, totalBytes) }}
+                                            {{ shareLabel(availableBytes, capacityBytes) }}
                                         </span>
                                     </span>
                                 </li>

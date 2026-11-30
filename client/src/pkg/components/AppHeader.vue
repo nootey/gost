@@ -6,6 +6,7 @@ import { useConfirm } from "primevue/useconfirm";
 import { useAuthStore } from "../stores/auth_store.ts";
 import { useDownloadStore } from "../stores/download_store.ts";
 import { useThemeStore } from "../stores/theme_store.ts";
+import { MANAGE_USERS, usePermissions } from "../utils/use_permissions.ts";
 import BrandMark from "./BrandMark.vue";
 import DownloadsDialog from "../../domains/file/components/DownloadsDialog.vue";
 import type { MenuItem } from "primevue/menuitem";
@@ -29,6 +30,7 @@ const downloadStore = useDownloadStore();
 const { user } = storeToRefs(authStore);
 const { pendingCount } = storeToRefs(downloadStore);
 const confirm = useConfirm();
+const { hasPermission } = usePermissions();
 const route = useRoute();
 const router = useRouter();
 
@@ -48,6 +50,12 @@ const menuItems: MenuItem[] = [
     { label: "Activity", icon: "pi pi-history", command: () => openPage("activity") },
     { label: "Trash", icon: "pi pi-trash", command: () => openPage("trash") },
     { separator: true },
+    {
+        label: "Users",
+        icon: "pi pi-users",
+        command: () => openPage("users"),
+        visible: () => hasPermission(MANAGE_USERS),
+    },
     { label: "Settings", icon: "pi pi-cog", command: () => openPage("settings") },
     { label: "Sign out", icon: "pi pi-sign-out", command: signOut },
 ];

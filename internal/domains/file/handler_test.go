@@ -1182,9 +1182,10 @@ func (suite *FileHandlerTestSuite) TestGetDashboard_Success() {
 	suite.mockService.EXPECT().
 		GetDashboard(mock.Anything, testUserID).
 		Return(&file.Dashboard{
-			Disk:  file.Disk{TotalBytes: 1000, FreeBytes: 400},
-			Files: file.ItemTotals{Folders: 2, Files: 3, SizeBytes: 300},
-			Trash: file.ItemTotals{Folders: 1, Files: 1, SizeBytes: 20},
+			Disk:              file.Disk{TotalBytes: 1000, FreeBytes: 400},
+			StorageLimitBytes: new(int64(500)),
+			Files:             file.ItemTotals{Folders: 2, Files: 3, SizeBytes: 300},
+			Trash:             file.ItemTotals{Folders: 1, Files: 1, SizeBytes: 20},
 			Kinds: []*file.KindTotal{
 				{Kind: utils.KindVideos, Files: 1, SizeBytes: 250},
 				{Kind: utils.KindDocuments, Files: 2, SizeBytes: 50},
@@ -1203,6 +1204,7 @@ func (suite *FileHandlerTestSuite) TestGetDashboard_Success() {
 	suite.Equal(http.StatusOK, w.Code)
 	suite.JSONEq(`{
 		"disk": {"total_bytes": 1000, "free_bytes": 400},
+		"storage_limit_bytes": 500,
 		"files": {"folders": 2, "files": 3, "size_bytes": 300},
 		"trash": {"folders": 1, "files": 1, "size_bytes": 20},
 		"kinds": [

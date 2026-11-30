@@ -1376,6 +1376,48 @@ func (q *Queries) ListUncopiedChildren(ctx context.Context, arg ListUncopiedChil
 	return items, nil
 }
 
+const listUsedBytes = `-- name: ListUsedBytes :many
+SELECT f.user_id, SUM(f.size_bytes)::bigint AS used_bytes
+FROM files f
+WHERE f.user_id = ANY($1::bigint[])
+  AND NOT EXISTS (
+    SELECT 1 FROM files r
+    WHERE r.id = f.trash_root_id
+      AND r.purge_requested_at IS NOT NULL
+  )
+GROUP BY f.user_id
+`
+
+type ListUsedBytesRow struct {
+	UserID    int64 `json:"user_id"`
+	UsedBytes int64 `json:"used_bytes"`
+}
+
+// The bytes each user in ids takes on disk: their live files and their trash. A trash group marked for a permanent
+// delete is left out, like in GetItemTotals. A user without files has no row.
+func (q *Queries) ListUsedBytes(ctx context.Context, ids []int64) ([]ListUsedBytesRow, error) {
+	rows, err := q.db.QueryContext(ctx, listUsedBytes, pq.Array(ids))
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListUsedBytesRow
+	for rows.Next() {
+		var i ListUsedBytesRow
+		if err := rows.Scan(&i.UserID, &i.UsedBytes); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listUsersWithExpiredTrash = `-- name: ListUsersWithExpiredTrash :many
 SELECT DISTINCT user_id FROM files
 WHERE trash_root_id = id
@@ -1820,6 +1862,36 @@ func (q *Queries) SetHidden(ctx context.Context, arg SetHiddenParams) ([]SetHidd
 		return nil, err
 	}
 	return items, nil
+}
+
+const sumTreeBytes = `-- name: SumTreeBytes :one
+WITH RECURSIVE down AS (
+    SELECT files.id, files.size_bytes
+    FROM files
+    WHERE files.user_id = $1
+      AND files.id = ANY($2::bigint[])
+      AND files.trashed_at IS NULL
+    UNION
+    SELECT f.id, f.size_bytes
+    FROM files f
+    JOIN down ON f.parent_id = down.id
+    WHERE f.trashed_at IS NULL
+)
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM down
+`
+
+type SumTreeBytesParams struct {
+	UserID int64   `json:"user_id"`
+	Ids    []int64 `json:"ids"`
+}
+
+// The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
+// row it has already seen, so a loop in the data ends the walk.
+func (q *Queries) SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sumTreeBytes, arg.UserID, pq.Array(arg.Ids))
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }
 
 const trashChildren = `-- name: TrashChildren :execrows

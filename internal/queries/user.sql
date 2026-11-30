@@ -24,6 +24,20 @@ WHERE id = $1 AND deleted_at IS NULL;
 UPDATE users SET password = $2, updated_at = NOW()
 WHERE id = $1 AND deleted_at IS NULL;
 
+-- name: SetStorageLimit :one
+-- A null limit removes it. A root user, whose role has root_access, stays out, like in the users list: no admin
+-- manages it.
+UPDATE users SET storage_limit_bytes = sqlc.narg(storage_limit_bytes), updated_at = NOW()
+WHERE users.id = sqlc.arg(id)
+  AND users.deleted_at IS NULL
+  AND NOT EXISTS (
+    SELECT 1 FROM role_permissions rp
+    JOIN permissions p ON p.id = rp.permission_id
+    WHERE rp.role_id = users.role_id
+      AND p.name = 'root_access'
+  )
+RETURNING *;
+
 -- name: GetUserSettings :one
 SELECT * FROM user_settings
 WHERE user_id = $1;

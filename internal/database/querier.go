@@ -125,6 +125,11 @@ type Querier interface {
 	ListUncopiedChildren(ctx context.Context, arg ListUncopiedChildrenParams) ([]ListUncopiedChildrenRow, error)
 	// The names in keys that no download has as its zip.
 	ListUnknownZipKeys(ctx context.Context, keys []string) ([]string, error)
+	// The bytes each user in ids takes on disk: their live files and their trash. A trash group marked for a permanent
+	// delete is left out, like in GetItemTotals. A user without files has no row.
+	ListUsedBytes(ctx context.Context, ids []int64) ([]ListUsedBytesRow, error)
+	// The names of the permissions the user's role has. A deleted user has none.
+	ListUserPermissions(ctx context.Context, userID int64) ([]string, error)
 	// The users with items in the trash longer than retention_days that are not marked for a permanent delete yet.
 	ListUsersWithExpiredTrash(ctx context.Context, retentionDays int32) ([]int64, error)
 	// Locks the live items in ids, so a rename cannot change a name before a move or a copy checks it.
@@ -166,6 +171,12 @@ type Querier interface {
 	// Hides the user's live items in ids, or shows them again when hidden is false. An item already in that state keeps
 	// it, so a hidden item keeps its first time. It returns each id it found, and whether it changed, for the audit log.
 	SetHidden(ctx context.Context, arg SetHiddenParams) ([]SetHiddenRow, error)
+	// A null limit removes it. A root user, whose role has root_access, stays out, like in the users list: no admin
+	// manages it.
+	SetStorageLimit(ctx context.Context, arg SetStorageLimitParams) (User, error)
+	// The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
+	// row it has already seen, so a loop in the data ends the walk.
+	SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (int64, error)
 	// Marks up to batch_size live rows right under parent_ids. Each row takes its parent's mark, and only a parent
 	// still in one of the root_ids groups counts. So after a restore of a group, nothing is left to mark under it.
 	TrashChildren(ctx context.Context, arg TrashChildrenParams) (int64, error)

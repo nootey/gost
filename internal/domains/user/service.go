@@ -4,12 +4,16 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"gost/internal/apperr"
 	"gost/internal/database"
 	"gost/internal/utils"
 )
 
+var errUserNotFound = apperr.New(apperr.KindNotFound, "user not found")
+
 type UserServiceInterface interface {
 	ListUsers(ctx context.Context, cursor string, pageSize int) (*utils.Page[*User], error)
+	SetStorageLimit(ctx context.Context, userID int64, limit *int64) (*User, error)
 	GetSettings(ctx context.Context, userID int64) (*Settings, error)
 	SaveSettings(ctx context.Context, userID int64, settings Settings) (*Settings, error)
 }
@@ -44,13 +48,19 @@ func toUserModel(dbUser database.User) *User {
 	if dbUser.DeletedAt.Valid {
 		user.DeletedAt = &dbUser.DeletedAt.Time
 	}
+	if dbUser.StorageLimitBytes.Valid {
+		user.StorageLimitBytes = &dbUser.StorageLimitBytes.Int64
+	}
 
 	return user
 }
 
 // userFields follows the column order of the users table, which SELECT * returns.
 func userFields(u *database.User) []any {
-	return []any{&u.ID, &u.Email, &u.Password, &u.DisplayName, &u.EmailConfirmed, &u.RoleID, &u.CreatedAt, &u.UpdatedAt, &u.DeletedAt}
+	return []any{
+		&u.ID, &u.Email, &u.Password, &u.DisplayName, &u.EmailConfirmed, &u.RoleID, &u.CreatedAt, &u.UpdatedAt, &u.DeletedAt,
+		&u.StorageLimitBytes,
+	}
 }
 
 func (s *UserService) ListUsers(ctx context.Context, cursor string, pageSize int) (*utils.Page[*User], error) {
@@ -68,8 +78,54 @@ func (s *UserService) ListUsers(ctx context.Context, cursor string, pageSize int
 	for i, dbUser := range page.Data {
 		users[i] = toUserModel(dbUser)
 	}
+	if err := s.addUsedBytes(ctx, users); err != nil {
+		return nil, err
+	}
 
 	return &utils.Page[*User]{Data: users, NextCursor: page.NextCursor}, nil
+}
+
+// SetStorageLimit sets the most bytes the user's files and trash may take. A nil limit removes it. A limit below what
+// the user takes now blocks new files, and keeps the ones they have. A root user is not found, as in the list.
+func (s *UserService) SetStorageLimit(ctx context.Context, userID int64, limit *int64) (*User, error) {
+	params := database.SetStorageLimitParams{ID: userID}
+	if limit != nil {
+		params.StorageLimitBytes = sql.NullInt64{Int64: *limit, Valid: true}
+	}
+	dbUser, err := s.queries.SetStorageLimit(ctx, params)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errUserNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	user := toUserModel(dbUser)
+	if err := s.addUsedBytes(ctx, []*User{user}); err != nil {
+		return nil, err
+	}
+	return user, nil
+}
+
+// addUsedBytes fills in what each user takes. A user without files takes 0.
+func (s *UserService) addUsedBytes(ctx context.Context, users []*User) error {
+	ids := make([]int64, len(users))
+	for i, u := range users {
+		ids[i] = u.ID
+	}
+	rows, err := s.queries.ListUsedBytes(ctx, ids)
+	if err != nil {
+		return err
+	}
+
+	used := make(map[int64]int64, len(rows))
+	for _, row := range rows {
+		used[row.UserID] = row.UsedBytes
+	}
+	for _, u := range users {
+		u.UsedBytes = used[u.ID]
+	}
+	return nil
 }
 
 // GetSettings reads the user's settings. A user who never saved any gets the defaults.

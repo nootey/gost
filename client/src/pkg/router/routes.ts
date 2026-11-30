@@ -7,12 +7,14 @@ import Favorites from "../../domains/file/pages/Favorites.vue";
 import Recents from "../../domains/file/pages/Recents.vue";
 import Activity from "../../domains/file/pages/Activity.vue";
 import Settings from "../../domains/user/pages/Settings.vue";
+import Users from "../../domains/user/pages/Users.vue";
 import FilesSettings from "../../domains/user/pages/settings/FilesSettings.vue";
 import Login from "../../domains/auth/pages/Login.vue";
 import SignUp from "../../domains/auth/pages/SignUp.vue";
 import ForgotPassword from "../../domains/auth/pages/ForgotPassword.vue";
 import ResetPassword from "../../domains/auth/pages/ResetPassword.vue";
 import ConfirmEmail from "../../domains/auth/pages/ConfirmEmail.vue";
+import { MANAGE_USERS } from "../utils/use_permissions.ts";
 
 declare module "vue-router" {
     interface RouteMeta {
@@ -63,6 +65,12 @@ const routes: RouteRecordRaw[] = [
         name: "trash",
         meta: { title: "Trash", requiresAuth: true },
         component: Trash,
+    },
+    {
+        path: "/users",
+        name: "users",
+        meta: { title: "Users", requiresAuth: true, permsAny: [MANAGE_USERS] },
+        component: Users,
     },
     {
         path: "/settings",

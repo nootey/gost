@@ -75,11 +75,17 @@ func (s *AuthService) ValidateCredentials(ctx context.Context, email, password s
 		return nil, ErrEmailNotConfirmed
 	}
 
+	permissions, err := s.queries.ListUserPermissions(ctx, dbUser.ID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &user.User{
 		ID:          dbUser.ID,
 		Email:       dbUser.Email,
 		DisplayName: dbUser.DisplayName,
 		RoleID:      dbUser.RoleID,
+		Permissions: permissions,
 		CreatedAt:   dbUser.CreatedAt,
 		UpdatedAt:   dbUser.UpdatedAt,
 	}, nil
@@ -125,11 +131,17 @@ func (s *AuthService) GetUserByID(ctx context.Context, userID int64) (*user.User
 		return nil, err
 	}
 
+	permissions, err := s.queries.ListUserPermissions(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
 	return &user.User{
 		ID:          dbUser.ID,
 		Email:       dbUser.Email,
 		DisplayName: dbUser.DisplayName,
 		RoleID:      dbUser.RoleID,
+		Permissions: permissions,
 		CreatedAt:   dbUser.CreatedAt,
 		UpdatedAt:   dbUser.UpdatedAt,
 	}, nil

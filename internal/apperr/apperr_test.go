@@ -1,10 +1,14 @@
 package apperr
 
 import (
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptest"
 	"testing"
+
+	"go.uber.org/zap"
 )
 
 func TestResolveKindStatus(t *testing.T) {
@@ -76,5 +80,30 @@ func TestErrorUnwrapPreservesCause(t *testing.T) {
 
 	if !errors.Is(err, cause) {
 		t.Error("errors.Is could not find the wrapped cause")
+	}
+}
+
+// An admin view gets the real message of an internal error. Other errors answer as they do for everyone.
+func TestAdminErrorKeepsInternalMessage(t *testing.T) {
+	cases := []struct {
+		err         error
+		wantStatus  int
+		wantMessage string
+	}{
+		{errors.New("database exploded at host db:5432"), http.StatusInternalServerError, "database exploded at host db:5432"},
+		{New(KindNotFound, "user not found"), http.StatusNotFound, "user not found"},
+	}
+
+	for _, c := range cases {
+		rec := httptest.NewRecorder()
+		NewResponder(zap.NewNop()).AdminError(rec, httptest.NewRequest(http.MethodGet, "/", nil), c.err)
+
+		var body ErrorResponse
+		if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
+			t.Fatalf("decode body: %v", err)
+		}
+		if rec.Code != c.wantStatus || body.Message != c.wantMessage {
+			t.Errorf("AdminError(%v) = %d %q, want %d %q", c.err, rec.Code, body.Message, c.wantStatus, c.wantMessage)
+		}
 	}
 }

@@ -7,11 +7,13 @@ import (
 	"gost/config"
 	"gost/internal/apperr"
 	"gost/internal/domains/auth"
+	"gost/internal/store/seeders"
 	"gost/tests/integration"
 	"net/url"
 	"testing"
 
 	"github.com/stretchr/testify/suite"
+	"go.uber.org/zap"
 )
 
 type AuthServiceTestSuite struct {
@@ -179,4 +181,45 @@ func (s *AuthServiceTestSuite) TestValidateCredentials_WrongPassword() {
 	_, err := svc.ValidateCredentials(ctx, "jane@example.com", "wrongpassword")
 	s.Require().Error(err)
 	s.Equal("invalid credentials", err.Error())
+}
+
+// The seeded root user has the root permission, an admin manages users, and a new user has none.
+func (s *AuthServiceTestSuite) TestGetUserByID_Permissions() {
+	svc := s.TC.Services.AuthService
+	ctx := context.Background()
+
+	cfg := &config.Config{}
+	cfg.Seed.RootUser = "root@example.com"
+	cfg.Seed.RootPassword = "rootsecret"
+	s.Require().NoError(seeders.SeedRootUser(ctx, s.TC.Queries, zap.NewNop(), cfg))
+	root, err := s.TC.Queries.GetUserByEmail(ctx, "root@example.com")
+	s.Require().NoError(err)
+
+	admin, err := svc.CreateUser(ctx, "Admin", "admin@example.com", "supersecret")
+	s.Require().NoError(err)
+	_, err = s.TC.DB.ExecContext(ctx, `UPDATE users SET role_id = (SELECT id FROM roles WHERE name = 'admin') WHERE id = $1`, admin.ID)
+	s.Require().NoError(err)
+
+	member, err := svc.CreateUser(ctx, "Jane", "jane@example.com", "supersecret")
+	s.Require().NoError(err)
+
+	cases := []struct {
+		label       string
+		userID      int64
+		permissions []string
+	}{
+		{"root", root.ID, []string{"root_access"}},
+		{"admin", admin.ID, []string{"manage_users"}},
+		{"user", member.ID, nil},
+	}
+	for _, tc := range cases {
+		got, err := svc.GetUserByID(ctx, tc.userID)
+		s.Require().NoError(err, tc.label)
+		s.Equal(tc.permissions, got.Permissions, tc.label)
+	}
+
+	// The login answer carries them too.
+	got, err := svc.ValidateCredentials(ctx, "root@example.com", "rootsecret")
+	s.Require().NoError(err)
+	s.Equal([]string{"root_access"}, got.Permissions)
 }
