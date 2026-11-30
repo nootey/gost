@@ -581,6 +581,74 @@ func (_c *MockFileServiceInterface_FinishUpload_Call) RunAndReturn(run func(ctx 
 	return _c
 }
 
+// GetDashboard provides a mock function for the type MockFileServiceInterface
+func (_mock *MockFileServiceInterface) GetDashboard(ctx context.Context, userID int64) (*file.Dashboard, error) {
+	ret := _mock.Called(ctx, userID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetDashboard")
+	}
+
+	var r0 *file.Dashboard
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) (*file.Dashboard, error)); ok {
+		return returnFunc(ctx, userID)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64) *file.Dashboard); ok {
+		r0 = returnFunc(ctx, userID)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*file.Dashboard)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64) error); ok {
+		r1 = returnFunc(ctx, userID)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockFileServiceInterface_GetDashboard_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetDashboard'
+type MockFileServiceInterface_GetDashboard_Call struct {
+	*mock.Call
+}
+
+// GetDashboard is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID int64
+func (_e *MockFileServiceInterface_Expecter) GetDashboard(ctx any, userID any) *MockFileServiceInterface_GetDashboard_Call {
+	return &MockFileServiceInterface_GetDashboard_Call{Call: _e.mock.On("GetDashboard", ctx, userID)}
+}
+
+func (_c *MockFileServiceInterface_GetDashboard_Call) Run(run func(ctx context.Context, userID int64)) *MockFileServiceInterface_GetDashboard_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileServiceInterface_GetDashboard_Call) Return(dashboard *file.Dashboard, err error) *MockFileServiceInterface_GetDashboard_Call {
+	_c.Call.Return(dashboard, err)
+	return _c
+}
+
+func (_c *MockFileServiceInterface_GetDashboard_Call) RunAndReturn(run func(ctx context.Context, userID int64) (*file.Dashboard, error)) *MockFileServiceInterface_GetDashboard_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // GetItem provides a mock function for the type MockFileServiceInterface
 func (_mock *MockFileServiceInterface) GetItem(ctx context.Context, userID int64, id int64) (*file.File, error) {
 	ret := _mock.Called(ctx, userID, id)

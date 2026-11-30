@@ -2,6 +2,7 @@ import type { RouteRecordRaw } from "vue-router";
 import NotFound from "../../domains/index/NotFound.vue";
 import Dashboard from "../../domains/index/Dashboard.vue";
 import Trash from "../../domains/file/pages/Trash.vue";
+import Dash from "../../domains/file/pages/Dash.vue";
 import Favorites from "../../domains/file/pages/Favorites.vue";
 import Recents from "../../domains/file/pages/Recents.vue";
 import Activity from "../../domains/file/pages/Activity.vue";
@@ -32,6 +33,12 @@ const routes: RouteRecordRaw[] = [
         name: "dashboard",
         meta: { title: "Files", requiresAuth: true },
         component: Dashboard,
+    },
+    {
+        path: "/dash",
+        name: "dash",
+        meta: { title: "Dash", requiresAuth: true },
+        component: Dash,
     },
     {
         path: "/recents",

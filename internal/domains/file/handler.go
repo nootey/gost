@@ -250,6 +250,23 @@ func (h *FileHandler) ListRecents(w http.ResponseWriter, r *http.Request) {
 	h.resp.JSON(w, http.StatusOK, RecentList{Files: list})
 }
 
+// GetDashboard sends the user's storage at a glance: disk space, item counts and sizes, and the files by kind.
+func (h *FileHandler) GetDashboard(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetUserID(r)
+	if !ok {
+		h.resp.Error(w, r, apperr.New(apperr.KindUnauthorized, "unauthenticated"))
+		return
+	}
+
+	dashboard, err := h.service.GetDashboard(r.Context(), userID)
+	if err != nil {
+		h.resp.Error(w, r, err)
+		return
+	}
+
+	h.resp.JSON(w, http.StatusOK, dashboard)
+}
+
 func (h *FileHandler) RemoveDownload(w http.ResponseWriter, r *http.Request) {
 	userID, ok := middleware.GetUserID(r)
 	if !ok {

@@ -21,6 +21,15 @@
     --color-accent-strong: var(--accent-strong);
     --color-accent-soft: var(--accent-soft);
     --color-danger: var(--danger);
+    --color-chart-files: var(--chart-files);
+    --color-chart-trash: var(--chart-trash);
+    --color-chart-other: var(--chart-other);
+    --color-kind-videos: var(--kind-videos);
+    --color-kind-pictures: var(--kind-pictures);
+    --color-kind-audio: var(--kind-audio);
+    --color-kind-documents: var(--kind-documents);
+    --color-kind-archives: var(--kind-archives);
+    --color-kind-other: var(--kind-other);
 }
 
 :root {
@@ -35,6 +44,15 @@
     --accent-strong: var(--p-primary-700);
     --accent-soft: color-mix(in srgb, var(--p-primary-500), transparent 88%);
     --danger: var(--p-red-600);
+    --chart-files: var(--p-primary-600);
+    --chart-trash: var(--p-orange-500);
+    --chart-other: var(--p-surface-400);
+    --kind-videos: var(--p-primary-600);
+    --kind-pictures: var(--p-cyan-500);
+    --kind-audio: var(--p-pink-500);
+    --kind-documents: var(--p-emerald-600);
+    --kind-archives: var(--p-amber-500);
+    --kind-other: var(--p-surface-300);
 
     color-scheme: light;
 }
@@ -51,6 +69,15 @@
     --accent-strong: var(--p-primary-300);
     --accent-soft: color-mix(in srgb, var(--p-primary-400), transparent 85%);
     --danger: var(--p-red-400);
+    --chart-files: var(--p-primary-500);
+    --chart-trash: var(--p-orange-600);
+    --chart-other: var(--p-surface-500);
+    --kind-videos: var(--p-primary-500);
+    --kind-pictures: var(--p-cyan-600);
+    --kind-audio: var(--p-pink-600);
+    --kind-documents: var(--p-emerald-500);
+    --kind-archives: var(--p-amber-600);
+    --kind-other: var(--p-surface-700);
 
     color-scheme: dark;
 }

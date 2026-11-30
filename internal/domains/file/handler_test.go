@@ -59,6 +59,7 @@ func (suite *FileHandlerTestSuite) SetupTest() {
 	suite.router.Post("/favorites", suite.handler.AddFavorites)
 	suite.router.Post("/favorites/remove", suite.handler.RemoveFavorites)
 	suite.router.Get("/recents", suite.handler.ListRecents)
+	suite.router.Get("/dashboard", suite.handler.GetDashboard)
 	suite.router.Get("/activity", suite.handler.ListUserActivity)
 	suite.router.Get("/folders/resolve", suite.handler.ResolveFolder)
 	suite.router.Get("/files/{id}", suite.handler.GetItem)
@@ -1173,6 +1174,48 @@ func (suite *FileHandlerTestSuite) TestListRecents_ServiceError() {
 	suite.mockService.EXPECT().ListRecents(mock.Anything, testUserID).Return(nil, assert.AnError).Once()
 
 	w := suite.getPath("/recents", true)
+
+	suite.Equal(http.StatusInternalServerError, w.Code)
+}
+
+func (suite *FileHandlerTestSuite) TestGetDashboard_Success() {
+	suite.mockService.EXPECT().
+		GetDashboard(mock.Anything, testUserID).
+		Return(&file.Dashboard{
+			Disk:  file.Disk{TotalBytes: 1000, FreeBytes: 400},
+			Files: file.ItemTotals{Folders: 2, Files: 3, SizeBytes: 300},
+			Trash: file.ItemTotals{Folders: 1, Files: 1, SizeBytes: 20},
+			Kinds: []*file.KindTotal{
+				{Kind: utils.KindVideos, Files: 1, SizeBytes: 250},
+				{Kind: utils.KindDocuments, Files: 2, SizeBytes: 50},
+			},
+		}, nil).
+		Once()
+
+	w := suite.getPath("/dashboard", true)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.JSONEq(`{
+		"disk": {"total_bytes": 1000, "free_bytes": 400},
+		"files": {"folders": 2, "files": 3, "size_bytes": 300},
+		"trash": {"folders": 1, "files": 1, "size_bytes": 20},
+		"kinds": [
+			{"kind": "videos", "files": 1, "size_bytes": 250},
+			{"kind": "documents", "files": 2, "size_bytes": 50}
+		]
+	}`, w.Body.String())
+}
+
+func (suite *FileHandlerTestSuite) TestGetDashboard_Unauthenticated() {
+	w := suite.getPath("/dashboard", false)
+
+	suite.Equal(http.StatusUnauthorized, w.Code)
+}
+
+func (suite *FileHandlerTestSuite) TestGetDashboard_ServiceError() {
+	suite.mockService.EXPECT().GetDashboard(mock.Anything, testUserID).Return(nil, assert.AnError).Once()
+
+	w := suite.getPath("/dashboard", true)
 
 	suite.Equal(http.StatusInternalServerError, w.Code)
 }

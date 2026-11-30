@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -205,6 +206,19 @@ func writeStoredFile(root *os.Root, key string, src io.Reader, maxBytes int64) (
 		return 0, fmt.Errorf("failed to store file: %w", err)
 	}
 	return size, nil
+}
+
+// DiskSpace returns the size of the disk that holds dir and the bytes still free on it. Free counts only the space a
+// normal user can take, so the blocks the disk keeps for root count as used.
+func DiskSpace(dir string) (total, free int64, err error) {
+	var stat syscall.Statfs_t
+	if err := syscall.Statfs(dir, &stat); err != nil {
+		return 0, 0, fmt.Errorf("failed to read disk space: %w", err)
+	}
+	blockSize := uint64(stat.Bsize)        //nolint:gosec // a block size is never negative
+	total = int64(stat.Blocks * blockSize) //nolint:gosec // no disk holds 8 EiB
+	free = int64(stat.Bavail * blockSize)  //nolint:gosec // no disk holds 8 EiB
+	return total, free, nil
 }
 
 // RemoveStoredFile removes the bytes under key. A missing file counts as removed, so a job that runs again can call it twice.
