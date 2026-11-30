@@ -12,6 +12,57 @@ import (
 	"github.com/lib/pq"
 )
 
+const countCopiesReading = `-- name: CountCopiesReading :one
+WITH RECURSIVE up AS (
+    SELECT f.id, f.parent_id, (f.trashed_at IS NULL AND f.copy_requested_at IS NULL) AS open
+    FROM files f
+    WHERE f.user_id = $1
+      AND f.id = $2
+    UNION
+    SELECT p.id, p.parent_id, (p.trashed_at IS NULL AND p.copy_requested_at IS NULL)
+    FROM up
+    JOIN files p ON p.id = up.parent_id
+    WHERE up.open
+)
+SELECT COUNT(*)::bigint FROM up
+JOIN files c ON c.copied_from_id = up.id
+WHERE c.user_id = $1
+  AND c.copy_requested_at IS NOT NULL
+  AND c.storage_key IS NULL
+  AND c.trashed_at IS NULL
+`
+
+type CountCopiesReadingParams struct {
+	UserID   int64 `json:"user_id"`
+	FolderID int64 `json:"folder_id"`
+}
+
+// The folder copies in progress that also copy what goes into the folder: those whose source is the folder or a
+// folder above it. Like SumCopyingBytes, the walk up passes only live rows that do not copy, because the copy job
+// stops at the others. UNION drops a row it has already seen, so a loop in the data ends the walk.
+func (q *Queries) CountCopiesReading(ctx context.Context, arg CountCopiesReadingParams) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCopiesReading, arg.UserID, arg.FolderID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
+const countCopyingFolders = `-- name: CountCopyingFolders :one
+SELECT COUNT(*)::bigint FROM files
+WHERE user_id = $1
+  AND copy_requested_at IS NOT NULL
+  AND storage_key IS NULL
+  AND trashed_at IS NULL
+`
+
+// The user's folder copies in progress. The space check reads it before the slower SumCopyingBytes.
+func (q *Queries) CountCopyingFolders(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, countCopyingFolders, userID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const createCopyRoots = `-- name: CreateCopyRoots :many
 INSERT INTO files (user_id, parent_id, name, storage_key, content_type, size_bytes, copied_from_id, copy_requested_at, hidden_at)
 SELECT src.user_id, NULLIF($1::bigint, 0), src.name,
@@ -1864,20 +1915,64 @@ func (q *Queries) SetHidden(ctx context.Context, arg SetHiddenParams) ([]SetHidd
 	return items, nil
 }
 
+const sumCopyingBytes = `-- name: SumCopyingBytes :one
+WITH RECURSIVE copy_folders AS (
+    SELECT c.id AS root_id, c.id, c.copied_from_id FROM files c
+    WHERE c.user_id = $1
+      AND c.copy_requested_at IS NOT NULL
+      AND c.storage_key IS NULL
+      AND c.trashed_at IS NULL
+    UNION
+    SELECT copy_folders.root_id, f.id, f.copied_from_id
+    FROM copy_folders
+    JOIN files f ON f.parent_id = copy_folders.id
+    WHERE f.copied_from_id IS NOT NULL
+      AND f.storage_key IS NULL
+      AND f.trashed_at IS NULL
+), left_to_copy AS (
+    SELECT copy_folders.root_id, s.id, s.size_bytes
+    FROM copy_folders
+    JOIN files s ON s.parent_id = copy_folders.copied_from_id
+    WHERE s.user_id = $1
+      AND s.trashed_at IS NULL
+      AND s.copy_requested_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM files c WHERE c.copied_from_id = s.id AND c.parent_id = copy_folders.id)
+    UNION
+    SELECT left_to_copy.root_id, f.id, f.size_bytes
+    FROM left_to_copy
+    JOIN files f ON f.parent_id = left_to_copy.id
+    WHERE f.trashed_at IS NULL
+      AND f.copy_requested_at IS NULL
+)
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM left_to_copy
+`
+
+// The bytes the user's folder copies still have to add. It picks the rows the way the copy job does (ListCopyFolders,
+// ListUncopiedChildren): under each copy folder, each live source row with no copy in it yet, and all under such a
+// row when it is a folder. A row that still copies is left out with all under it, because the job skips it. A file
+// copy has its size from the start. UNION counts a row once per copy root, and a loop in the data ends the walk.
+func (q *Queries) SumCopyingBytes(ctx context.Context, userID int64) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sumCopyingBytes, userID)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
+}
+
 const sumTreeBytes = `-- name: SumTreeBytes :one
 WITH RECURSIVE down AS (
-    SELECT files.id, files.size_bytes
+    SELECT files.id AS item_id, files.id, files.size_bytes, files.copy_requested_at
     FROM files
     WHERE files.user_id = $1
       AND files.id = ANY($2::bigint[])
       AND files.trashed_at IS NULL
     UNION
-    SELECT f.id, f.size_bytes
+    SELECT down.item_id, f.id, f.size_bytes, f.copy_requested_at
     FROM files f
     JOIN down ON f.parent_id = down.id
     WHERE f.trashed_at IS NULL
 )
-SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM down
+SELECT (SELECT COALESCE(SUM(rows.size_bytes), 0) FROM (SELECT DISTINCT id, size_bytes FROM down) rows)::bigint AS size_bytes,
+       COALESCE((SELECT MIN(item_id) FROM down WHERE copy_requested_at IS NOT NULL), 0)::bigint AS copying_item_id
 `
 
 type SumTreeBytesParams struct {
@@ -1885,13 +1980,19 @@ type SumTreeBytesParams struct {
 	Ids    []int64 `json:"ids"`
 }
 
-// The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
-// row it has already seen, so a loop in the data ends the walk.
-func (q *Queries) SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (int64, error) {
+type SumTreeBytesRow struct {
+	SizeBytes     int64 `json:"size_bytes"`
+	CopyingItemID int64 `json:"copying_item_id"`
+}
+
+// The bytes of the live items in ids and of the live rows at any depth under the folders among them, each row once.
+// copying_item_id is the first of the items that still copies or has a live row under it that still copies, 0 for
+// none. UNION drops a row it has already seen, so a loop in the data ends the walk.
+func (q *Queries) SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (SumTreeBytesRow, error) {
 	row := q.db.QueryRowContext(ctx, sumTreeBytes, arg.UserID, pq.Array(arg.Ids))
-	var column_1 int64
-	err := row.Scan(&column_1)
-	return column_1, err
+	var i SumTreeBytesRow
+	err := row.Scan(&i.SizeBytes, &i.CopyingItemID)
+	return i, err
 }
 
 const trashChildren = `-- name: TrashChildren :execrows

@@ -52,6 +52,11 @@ const maxTreeFolders = 10000
 // can go on after a short break, but a large partial upload holds as much disk as it got.
 const uploadIdleHours = 24
 
+// uploadEmptyHours is how long a chunked upload may wait for its first byte, and a hold for its upload files, before
+// the upload sweep frees them. The create request makes the hold and the files a moment apart, so an older one is left
+// from a create that failed or that the client sent again.
+const uploadEmptyHours = 1
+
 // orphanBatchSize caps the file names the orphan sweep checks in one query.
 const orphanBatchSize = 1000
 
@@ -108,6 +113,7 @@ var (
 	errMoveIntoItself = apperr.New(apperr.KindValidation, "a folder cannot move into itself or its own subfolder")
 	errCopyIntoItself = apperr.New(apperr.KindValidation, "a folder cannot be copied into itself or its own subfolder")
 	errSameFolder     = apperr.New(apperr.KindValidation, "the items are already in this folder")
+	errCopyIntoCopy   = apperr.New(apperr.KindConflict, "a copy in progress reads this folder, so nothing can be copied into it until that copy ends")
 	errFolderDownload = apperr.New(apperr.KindValidation, "a folder downloads as a zip")
 	errNoBytes        = apperr.New(apperr.KindNotFound, "file not found on disk")
 	errNoThumbnail    = apperr.New(apperr.KindNotFound, "no thumbnail for this file")
@@ -118,6 +124,10 @@ var (
 	errZipRemoved = errors.New("the download was removed")
 )
 
+// copyingConflicts ends the message for an item that still copies (true), or that has a row under it that still
+// copies (false).
+var copyingConflicts = map[bool]string{true: " is still copying", false: " has items that are still copying"}
+
 var noExtra = json.RawMessage("{}")
 
 // zipFailedMessage is what the client shows for a zip whose job failed for good.
@@ -125,8 +135,9 @@ const zipFailedMessage = "the zip could not be built"
 
 // A parentID of 0 means the root folder.
 type FileServiceInterface interface {
-	CheckUpload(ctx context.Context, userID, parentID int64, name string, size int64) error
-	FinishUpload(ctx context.Context, userID, parentID int64, name, path string) (*File, error)
+	StartUpload(ctx context.Context, userID, parentID int64, uploadID, name string, size int64) error
+	FinishUpload(ctx context.Context, userID, parentID int64, uploadID, name, path string) (*File, error)
+	CancelUpload(ctx context.Context, userID int64, uploadID string) error
 	CreateFile(ctx context.Context, userID, parentID int64, name string) (*File, error)
 	CreateFolder(ctx context.Context, userID, parentID int64, name string) (*File, error)
 	CreateFolderTree(ctx context.Context, userID, parentID int64, paths []string) (map[string]int64, error)
@@ -244,8 +255,9 @@ func toDownloadModel(dl database.Download) *Download {
 	}
 }
 
-// CheckUpload checks a chunked upload before any bytes come in, so a bad name or folder fails at once.
-func (s *FileService) CheckUpload(ctx context.Context, userID, parentID int64, name string, size int64) error {
+// StartUpload checks a chunked upload before any bytes come in, so a bad name, folder or size fails at once. The
+// upload then holds its full length against the storage limit until it finishes or goes.
+func (s *FileService) StartUpload(ctx context.Context, userID, parentID int64, uploadID, name string, size int64) error {
 	if err := utils.ValidateName(name, utils.FileName); err != nil {
 		return err
 	}
@@ -255,12 +267,40 @@ func (s *FileService) CheckUpload(ctx context.Context, userID, parentID int64, n
 	if err := s.checkFolder(ctx, s.queries, userID, parentID); err != nil {
 		return err
 	}
-	return s.checkSpace(ctx, s.queries, userID, size)
+
+	return utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
+		q := s.queries.WithTx(tx)
+		if err := q.LockUserTree(ctx, userID); err != nil {
+			return err
+		}
+		if err := s.checkSpace(ctx, q, userID, parentID, size); err != nil {
+			return err
+		}
+		return q.CreateUpload(ctx, database.CreateUploadParams{ID: uploadID, UserID: userID, SizeBytes: size})
+	})
+}
+
+// CancelUpload frees the hold of an upload that is gone: the client cancelled it, or tusd failed to make it. An upload
+// with no hold passes.
+func (s *FileService) CancelUpload(ctx context.Context, userID int64, uploadID string) error {
+	return s.queries.DeleteUpload(ctx, database.DeleteUploadParams{ID: uploadID, UserID: userID})
 }
 
 // FinishUpload adds a finished chunked upload as a file. Its bytes at path move into the store, so path must be in
-// the upload dir. The folder is checked again, because it can go to the trash while the bytes come in.
-func (s *FileService) FinishUpload(ctx context.Context, userID, parentID int64, name, path string) (*File, error) {
+// the upload dir. The folder is checked again, because it can go to the trash while the bytes come in. The upload's
+// hold turns into the file in one transaction, so its bytes never count twice or not at all. The upload is over
+// either way, so a failed finish frees the hold too.
+func (s *FileService) FinishUpload(ctx context.Context, userID, parentID int64, uploadID, name, path string) (_ *File, err error) {
+	defer func() {
+		if err == nil {
+			return
+		}
+		// A client that hung up is often why the finish failed, so the hold goes without the request's cancel.
+		if delErr := s.queries.DeleteUpload(context.WithoutCancel(ctx), database.DeleteUploadParams{ID: uploadID, UserID: userID}); delErr != nil {
+			s.logger.Error("failed to free the hold of an upload", zap.String("upload_id", uploadID), zap.Error(delErr))
+		}
+	}()
+
 	if err := utils.ValidateName(name, utils.FileName); err != nil {
 		return nil, err
 	}
@@ -274,12 +314,14 @@ func (s *FileService) FinishUpload(ctx context.Context, userID, parentID int64, 
 		_ = utils.RemoveStoredFile(s.cfg.Dir, key)
 		return nil, err
 	}
-	if err := s.checkSpace(ctx, s.queries, userID, size); err != nil {
-		_ = utils.RemoveStoredFile(s.cfg.Dir, key)
-		return nil, err
-	}
 
 	dbFile, err := s.insertWithFreeName(ctx, userID, parentID, name, utils.FileName, EventUploaded, func(q *database.Queries, freeName string) (database.File, error) {
+		if err := q.DeleteUpload(ctx, database.DeleteUploadParams{ID: uploadID, UserID: userID}); err != nil {
+			return database.File{}, err
+		}
+		if err := s.checkSpace(ctx, q, userID, parentID, size); err != nil {
+			return database.File{}, err
+		}
 		return q.CreateFile(ctx, database.CreateFileParams{
 			UserID:      userID,
 			ParentID:    sql.NullInt64{Int64: parentID, Valid: parentID != 0},
@@ -315,6 +357,9 @@ func (s *FileService) CreateFile(ctx context.Context, userID, parentID int64, na
 	}
 
 	dbFile, err := s.insertWithFreeName(ctx, userID, parentID, name, utils.FileName, EventCreated, func(q *database.Queries, freeName string) (database.File, error) {
+		if err := s.checkSpace(ctx, q, userID, parentID, 0); err != nil {
+			return database.File{}, err
+		}
 		return q.CreateFile(ctx, database.CreateFileParams{
 			UserID:      userID,
 			ParentID:    sql.NullInt64{Int64: parentID, Valid: parentID != 0},
@@ -981,7 +1026,8 @@ func (s *FileService) OpenZip(ctx context.Context, userID, id int64) (*FileConte
 
 // Move is all or none, the same as Trash. A name in use in the target fails the move: it does not auto-rename.
 // The tree lock makes moves run one at a time. Two moves at once (A into Y under B, B into X under A) would each
-// see no loop and lock different rows, so both would commit.
+// see no loop and lock different rows, so both would commit. A folder copy in progress that reads the target also
+// copies what moves in, so then the move needs space, and an item that copies cannot move in.
 func (s *FileService) Move(ctx context.Context, userID, parentID int64, ids []int64) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 
@@ -990,14 +1036,38 @@ func (s *FileService) Move(ctx context.Context, userID, parentID int64, ids []in
 		if err := q.LockUserTree(ctx, userID); err != nil {
 			return err
 		}
-		if _, err := s.lockPasteItems(ctx, q, userID, parentID, ids, errMoveIntoItself); err != nil {
+		items, err := s.lockPasteItems(ctx, q, userID, parentID, ids, errMoveIntoItself)
+		if err != nil {
 			return err
 		}
-		// Before the move, so the log still sees the folder each item leaves.
-		if err := q.LogMoves(ctx, database.LogMovesParams{ParentID: parentID, UserID: userID, Ids: ids}); err != nil {
+		move := func() error {
+			// Before the move, so the log still sees the folder each item leaves.
+			if err := q.LogMoves(ctx, database.LogMovesParams{ParentID: parentID, UserID: userID, Ids: ids}); err != nil {
+				return err
+			}
+			return q.MoveItems(ctx, database.MoveItemsParams{ParentID: parentID, UserID: userID, Ids: ids})
+		}
+
+		var readers int64
+		if parentID != 0 {
+			readers, err = q.CountCopiesReading(ctx, database.CountCopiesReadingParams{UserID: userID, FolderID: parentID})
+			if err != nil {
+				return err
+			}
+		}
+		if readers == 0 {
+			return move()
+		}
+		tree, err := q.SumTreeBytes(ctx, database.SumTreeBytesParams{UserID: userID, Ids: ids})
+		if err != nil {
 			return err
 		}
-		return q.MoveItems(ctx, database.MoveItemsParams{ParentID: parentID, UserID: userID, Ids: ids})
+		for _, item := range items {
+			if item.ID == tree.CopyingItemID {
+				return apperr.New(apperr.KindConflict, item.Name+copyingConflicts[item.Copying]+", and a copy in progress reads this folder")
+			}
+		}
+		return s.checkCopyGrowth(ctx, q, userID, move)
 	})
 	if utils.IsUniqueViolation(err, nameIndex) {
 		return errNameTaken
@@ -1006,20 +1076,14 @@ func (s *FileService) Move(ctx context.Context, userID, parentID int64, ids []in
 }
 
 // Copy is all or none, with the same checks as Move. It adds the copy roots at once, marked as copying, so their names
-// are taken. A job copies the bytes and the rows under the folders (CopyItems). An item that still copies cannot be
-// copied, because the job would copy only part of it.
+// are taken. A job copies the bytes and the rows under the folders (CopyItems). An item that still copies, or has a row
+// under it that still copies, cannot be copied, because the job would copy only part of it. A copy cannot go into a
+// folder that another copy in progress reads either: that copy would copy it too, but only if it ends in time. So
+// copies never nest while they run, and the copy holds count each byte once.
 func (s *FileService) Copy(ctx context.Context, userID, parentID int64, ids []int64) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 
-	size, err := s.queries.SumTreeBytes(ctx, database.SumTreeBytesParams{UserID: userID, Ids: ids})
-	if err != nil {
-		return err
-	}
-	if err := s.checkSpace(ctx, s.queries, userID, size); err != nil {
-		return err
-	}
-
-	err = utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
+	err := utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
 		q := s.queries.WithTx(tx)
 		if err := q.LockUserTree(ctx, userID); err != nil {
 			return err
@@ -1027,6 +1091,15 @@ func (s *FileService) Copy(ctx context.Context, userID, parentID int64, ids []in
 		items, err := s.lockPasteItems(ctx, q, userID, parentID, ids, errCopyIntoItself)
 		if err != nil {
 			return err
+		}
+		if parentID != 0 {
+			readers, err := q.CountCopiesReading(ctx, database.CountCopiesReadingParams{UserID: userID, FolderID: parentID})
+			if err != nil {
+				return err
+			}
+			if readers > 0 {
+				return errCopyIntoCopy
+			}
 		}
 
 		roots := database.CreateCopyRootsParams{
@@ -1047,6 +1120,19 @@ func (s *FileService) Copy(ctx context.Context, userID, parentID int64, ids []in
 			if roots.Keys[i], err = utils.NewStorageKey(); err != nil {
 				return err
 			}
+		}
+
+		tree, err := q.SumTreeBytes(ctx, database.SumTreeBytesParams{UserID: userID, Ids: ids})
+		if err != nil {
+			return err
+		}
+		for _, item := range items {
+			if item.ID == tree.CopyingItemID {
+				return apperr.New(apperr.KindConflict, item.Name+copyingConflicts[item.Copying])
+			}
+		}
+		if err := s.checkSpace(ctx, q, userID, parentID, tree.SizeBytes); err != nil {
+			return err
 		}
 
 		rootIDs, err := q.CreateCopyRoots(ctx, roots)
@@ -1140,7 +1226,8 @@ func (s *FileService) TrashSubtrees(ctx context.Context, userID int64, rootIDs [
 }
 
 // Restore is all or none, the same as Trash. Each id must be an item the user deleted, not a row under one.
-// Another request can take a free name before the commit. Then the whole restore runs again.
+// Another request can take a free name before the commit. Then the whole restore runs again. A folder copy in progress
+// that reads the folder an item comes back to also copies the item, so then the restore needs space.
 func (s *FileService) Restore(ctx context.Context, userID int64, ids []int64) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 
@@ -1158,50 +1245,52 @@ func (s *FileService) Restore(ctx context.Context, userID int64, ids []int64) er
 				return errItemNotFound
 			}
 
-			if err := q.RestoreTrashGroups(ctx, database.RestoreTrashGroupsParams{UserID: userID, Ids: ids}); err != nil {
-				return err
-			}
+			return s.checkCopyGrowth(ctx, q, userID, func() error {
+				if err := q.RestoreTrashGroups(ctx, database.RestoreTrashGroupsParams{UserID: userID, Ids: ids}); err != nil {
+					return err
+				}
 
-			restored := database.RestoreTrashRootsParams{
-				UserID:    userID,
-				Ids:       make([]int64, len(roots)),
-				ParentIds: make([]int64, len(roots)),
-				Names:     make([]string, len(roots)),
-			}
-			prefixes := make([]string, len(roots))
-			for i, root := range roots {
-				restored.Ids[i], restored.ParentIds[i] = root.ID, root.NewParentID
-				prefixes[i], _ = utils.SplitName(root.Name, utils.NameKindOf(root.IsFolder))
-			}
+				restored := database.RestoreTrashRootsParams{
+					UserID:    userID,
+					Ids:       make([]int64, len(roots)),
+					ParentIds: make([]int64, len(roots)),
+					Names:     make([]string, len(roots)),
+				}
+				prefixes := make([]string, len(roots))
+				for i, root := range roots {
+					restored.Ids[i], restored.ParentIds[i] = root.ID, root.NewParentID
+					prefixes[i], _ = utils.SplitName(root.Name, utils.NameKindOf(root.IsFolder))
+				}
 
-			rows, err := q.ListNamesByParentsAndPrefixes(ctx, database.ListNamesByParentsAndPrefixesParams{
-				UserID:    userID,
-				ParentIds: restored.ParentIds,
-				Prefixes:  prefixes,
-			})
-			if err != nil {
-				return err
-			}
-			taken := make(map[int64][]string)
-			for _, row := range rows {
-				taken[row.ParentID] = append(taken[row.ParentID], row.Name)
-			}
-
-			// The roots come in id order, and each name a root takes is taken for the roots after it.
-			for i, root := range roots {
-				name, err := utils.FreeName(root.Name, utils.NameKindOf(root.IsFolder), taken[root.NewParentID])
+				rows, err := q.ListNamesByParentsAndPrefixes(ctx, database.ListNamesByParentsAndPrefixesParams{
+					UserID:    userID,
+					ParentIds: restored.ParentIds,
+					Prefixes:  prefixes,
+				})
 				if err != nil {
 					return err
 				}
-				taken[root.NewParentID] = append(taken[root.NewParentID], name)
-				restored.Names[i] = name
-			}
+				taken := make(map[int64][]string)
+				for _, row := range rows {
+					taken[row.ParentID] = append(taken[row.ParentID], row.Name)
+				}
 
-			if err := q.RestoreTrashRoots(ctx, restored); err != nil {
-				return err
-			}
-			// After the restore, so the row holds the name and the folder the item came back with.
-			return q.LogItems(ctx, database.LogItemsParams{Event: string(EventRestored), Extra: noExtra, UserID: userID, Ids: ids})
+				// The roots come in id order, and each name a root takes is taken for the roots after it.
+				for i, root := range roots {
+					name, err := utils.FreeName(root.Name, utils.NameKindOf(root.IsFolder), taken[root.NewParentID])
+					if err != nil {
+						return err
+					}
+					taken[root.NewParentID] = append(taken[root.NewParentID], name)
+					restored.Names[i] = name
+				}
+
+				if err := q.RestoreTrashRoots(ctx, restored); err != nil {
+					return err
+				}
+				// After the restore, so the row holds the name and the folder the item came back with.
+				return q.LogItems(ctx, database.LogItemsParams{Event: string(EventRestored), Extra: noExtra, UserID: userID, Ids: ids})
+			})
 		})
 		if utils.IsUniqueViolation(err, nameIndex) {
 			continue
@@ -1543,13 +1632,17 @@ func (s *FileService) SweepDownloads(ctx context.Context) error {
 	return err
 }
 
-// SweepUploads removes the chunked uploads that got no new bytes for uploadIdleHours, and any half left of one.
-// An upload that comes back after that gets 404, and the client starts it again.
+// SweepUploads removes the chunked uploads that got no new bytes for uploadIdleHours, or no byte at all for
+// uploadEmptyHours, any half left of one, and their holds. An upload that comes back after that gets 404, and the
+// client starts it again. It also frees a hold whose upload files are gone for uploadEmptyHours, such as one of an
+// upload that tusd failed to start.
 func (s *FileService) SweepUploads(ctx context.Context) error {
-	stale, err := uploads.ListStale(s.cfg.Dir, time.Now().Add(-uploadIdleHours*time.Hour))
+	now := time.Now()
+	stale, err := uploads.ListStale(s.cfg.Dir, now.Add(-uploadIdleHours*time.Hour), now.Add(-uploadEmptyHours*time.Hour))
 	if err != nil {
 		return err
 	}
+	ids := make([]string, 0, len(stale))
 	for _, p := range stale {
 		if err := ctx.Err(); err != nil {
 			return err
@@ -1557,8 +1650,38 @@ func (s *FileService) SweepUploads(ctx context.Context) error {
 		if err := uploads.Remove(s.cfg.Dir, p.ID); err != nil {
 			return err
 		}
+		ids = append(ids, p.ID)
 		s.logger.Info("removed a stale upload", zap.String("upload_id", p.ID), zap.Int64("user_id", p.UserID),
 			zap.Int64("size_bytes", p.Size), zap.Int64("length_bytes", p.Length), zap.Time("modified_at", p.ModTime))
+	}
+	if err := s.queries.DeleteUploads(ctx, ids); err != nil {
+		return err
+	}
+
+	old, err := s.queries.ListOldUploads(ctx, uploadEmptyHours)
+	if err != nil {
+		return err
+	}
+	var lost []database.Upload
+	for _, u := range old {
+		exists, err := uploads.Exists(s.cfg.Dir, u.ID)
+		if err != nil {
+			return err
+		}
+		if !exists {
+			lost = append(lost, u)
+		}
+	}
+	ids = make([]string, len(lost))
+	for i, u := range lost {
+		ids[i] = u.ID
+	}
+	if err := s.queries.DeleteUploads(ctx, ids); err != nil {
+		return err
+	}
+	for _, u := range lost {
+		s.logger.Info("freed the hold of a lost upload", zap.String("upload_id", u.ID), zap.Int64("user_id", u.UserID),
+			zap.Int64("size_bytes", u.SizeBytes), zap.Time("created_at", u.CreatedAt))
 	}
 	return nil
 }
@@ -2188,12 +2311,11 @@ func (s *FileService) checkFolder(ctx context.Context, q *database.Queries, user
 	return nil
 }
 
-// checkSpace fails when size more bytes would take the user past their storage limit. Adding nothing always passes,
-// and a user without a limit passes without the sum.
-func (s *FileService) checkSpace(ctx context.Context, q *database.Queries, userID, size int64) error {
-	if size == 0 {
-		return nil
-	}
+// checkSpace fails when size more bytes in the folder parentID would take the user past their storage limit. Uploads
+// and folder copies in progress count with what they still add, and each folder copy that reads the folder copies the
+// size bytes too. q must hold the user's tree lock and make the change in the same transaction, or two changes could
+// pass together. Adding nothing passes at the limit, but not over it. A user without a limit passes without the sums.
+func (s *FileService) checkSpace(ctx context.Context, q *database.Queries, userID, parentID, size int64) error {
 	owner, err := q.GetUserByID(ctx, userID)
 	if err != nil {
 		return err
@@ -2210,13 +2332,106 @@ func (s *FileService) checkSpace(ctx context.Context, q *database.Queries, userI
 	for _, row := range rows {
 		used = row.UsedBytes
 	}
+	uploading, err := q.SumUploadBytes(ctx, userID)
+	if err != nil {
+		return err
+	}
+	copies, err := q.CountCopyingFolders(ctx, userID)
+	if err != nil {
+		return err
+	}
 
+	// Copies never nest while they run (see Copy), so a folder copy adds at most the live rows under its source, and
+	// used counts each of them. Each copy can copy size once more too. When all that fits, the copies cannot take the
+	// user over, and the walks in SumCopyingBytes and CountCopiesReading stay out.
 	limit := owner.StorageLimitBytes.Int64
-	if used+size <= limit {
+	if used+uploading+copies*used+size*(1+copies) <= limit {
 		return nil
 	}
-	return apperr.New(apperr.KindTooLarge, fmt.Sprintf("not enough storage space: this needs %s, and %s of your %s limit is left",
-		utils.FormatSize(size), utils.FormatSize(max(limit-used, 0)), utils.FormatSize(limit)))
+	var copying, readers int64
+	if copies > 0 {
+		if copying, err = q.SumCopyingBytes(ctx, userID); err != nil {
+			return err
+		}
+		if size > 0 && parentID != 0 {
+			readers, err = q.CountCopiesReading(ctx, database.CountCopiesReadingParams{UserID: userID, FolderID: parentID})
+			if err != nil {
+				return err
+			}
+		}
+	}
+	need := size * (1 + readers)
+	held := uploading + copying
+	taken := used + held
+	if taken+need <= limit {
+		return nil
+	}
+	left := utils.FormatSize(max(limit-taken, 0))
+	var msg string
+	switch {
+	case size == 0:
+		msg = fmt.Sprintf("you are over your %s limit", utils.FormatSize(limit))
+	case readers > 0:
+		msg = fmt.Sprintf("this needs %s, %s of it for copies in progress that read this folder, and %s of your %s limit is left",
+			utils.FormatSize(need), utils.FormatSize(need-size), left, utils.FormatSize(limit))
+	default:
+		msg = fmt.Sprintf("this needs %s, and %s of your %s limit is left", utils.FormatSize(need), left, utils.FormatSize(limit))
+	}
+	if held > 0 {
+		msg += fmt.Sprintf(" (uploads and copies in progress take %s)", utils.FormatSize(held))
+	}
+	return apperr.New(apperr.KindTooLarge, "not enough storage space: "+msg)
+}
+
+// checkCopyGrowth runs change, a move or a restore. Those add no bytes, but a folder copy in progress also copies the
+// rows they put under its source. So change fails when what the copies still add would then take the user past their
+// storage limit. A change that adds nothing to the copies passes, even over the limit. q must hold the user's tree lock.
+func (s *FileService) checkCopyGrowth(ctx context.Context, q *database.Queries, userID int64, change func() error) error {
+	owner, err := q.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	copies, err := q.CountCopyingFolders(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !owner.StorageLimitBytes.Valid || copies == 0 {
+		return change()
+	}
+
+	rows, err := q.ListUsedBytes(ctx, []int64{userID})
+	if err != nil {
+		return err
+	}
+	var used int64
+	for _, row := range rows {
+		used = row.UsedBytes
+	}
+	uploading, err := q.SumUploadBytes(ctx, userID)
+	if err != nil {
+		return err
+	}
+	// change leaves used as it is, so the bound of checkSpace holds after it too.
+	limit := owner.StorageLimitBytes.Int64
+	if used+uploading+copies*used <= limit {
+		return change()
+	}
+
+	before, err := q.SumCopyingBytes(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if err := change(); err != nil {
+		return err
+	}
+	after, err := q.SumCopyingBytes(ctx, userID)
+	if err != nil || after <= before || used+uploading+after <= limit {
+		return err
+	}
+	taken := used + uploading + before
+	return apperr.New(apperr.KindTooLarge, fmt.Sprintf(
+		"not enough storage space: copies in progress copy these items too, which needs %s, and %s of your %s limit is left (uploads and copies in progress take %s)",
+		utils.FormatSize(after-before), utils.FormatSize(max(limit-taken, 0)), utils.FormatSize(limit), utils.FormatSize(uploading+before)))
 }
 
 func (s *FileService) insertWithFreeName(

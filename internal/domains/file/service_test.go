@@ -12,10 +12,12 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"gost/config"
 	"gost/internal/apperr"
 	"gost/internal/database"
 	"gost/internal/domains/file"
 	"gost/internal/jobs"
+	"gost/internal/middleware"
 	"gost/internal/uploads"
 	"gost/internal/utils"
 	"gost/tests/integration"
@@ -27,6 +29,7 @@ import (
 	"io"
 	"io/fs"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"slices"
@@ -42,6 +45,7 @@ import (
 	"github.com/stretchr/testify/suite"
 	"github.com/tus/tusd/v2/pkg/filestore"
 	tusd "github.com/tus/tusd/v2/pkg/handler"
+	"go.uber.org/zap"
 )
 
 // oldUpdatedAt is a fixed past time. A test sets updated_at to it, then checks which rows an action changed.
@@ -328,7 +332,7 @@ func (s *FileServiceTestSuite) TestFinishUpload_UnknownFolderLeavesNothingBehind
 	path := s.writePartial("x")
 	before := s.dirEntries()
 
-	_, err := s.TC.Services.FileService.FinishUpload(context.Background(), userID, 999, "a.txt", path)
+	_, err := s.TC.Services.FileService.FinishUpload(context.Background(), userID, 999, filepath.Base(path), "a.txt", path)
 
 	status, msg := apperr.Resolve(err)
 	s.Equal(http.StatusNotFound, status)
@@ -369,18 +373,21 @@ func (s *FileServiceTestSuite) TestFinishUpload_RenameFillsGaps() {
 	s.Equal("b (1).txt", f.Name)
 }
 
-func (s *FileServiceTestSuite) TestCheckUpload_AcceptsGoodUpload() {
+// A started upload holds its length, even without a limit, so a limit set later sees it.
+func (s *FileServiceTestSuite) TestStartUpload_AcceptsGoodUpload() {
 	userID := s.seedUser()
 	folder := s.createFolder(userID, 0, "Videos")
 	svc := s.TC.Services.FileService
+	big, small := s.uploadID(), s.uploadID()
 
 	// Chunked uploads have no size cap.
-	s.NoError(svc.CheckUpload(context.Background(), userID, 0, "film.mp4", 10<<30))
-	s.NoError(svc.CheckUpload(context.Background(), userID, folder.ID, "film.mp4", 1))
+	s.NoError(svc.StartUpload(context.Background(), userID, 0, big, "film.mp4", 10<<30))
+	s.NoError(svc.StartUpload(context.Background(), userID, folder.ID, small, "film.mp4", 1))
 	s.Equal(1, s.fileRows())
+	s.Equal(map[string]int64{big: 10 << 30, small: 1}, s.uploadHolds(userID))
 }
 
-func (s *FileServiceTestSuite) TestCheckUpload_RejectsBadInput() {
+func (s *FileServiceTestSuite) TestStartUpload_RejectsBadInput() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
 	theirs := s.createFolder(s.seedUserWithEmail("other@example.com"), 0, "Theirs")
@@ -407,12 +414,13 @@ func (s *FileServiceTestSuite) TestCheckUpload_RejectsBadInput() {
 		{trashed.ID, "a.txt", 1, http.StatusNotFound, "folder not found"},
 	}
 	for _, tc := range cases {
-		err := svc.CheckUpload(context.Background(), userID, tc.parentID, tc.name, tc.size)
+		err := svc.StartUpload(context.Background(), userID, tc.parentID, s.uploadID(), tc.name, tc.size)
 
 		status, msg := apperr.Resolve(err)
 		s.Equal(tc.status, status, tc.message)
 		s.Equal(tc.message, msg)
 	}
+	s.Empty(s.uploadHolds(userID))
 }
 
 func (s *FileServiceTestSuite) TestFinishUpload_StoresFileAndRecord() {
@@ -420,7 +428,7 @@ func (s *FileServiceTestSuite) TestFinishUpload_StoresFileAndRecord() {
 	folder := s.createFolder(userID, 0, "Docs")
 	path := s.writePartial("hello world")
 
-	f, err := s.TC.Services.FileService.FinishUpload(context.Background(), userID, folder.ID, "notes.txt", path)
+	f, err := s.TC.Services.FileService.FinishUpload(context.Background(), userID, folder.ID, filepath.Base(path), "notes.txt", path)
 
 	s.Require().NoError(err)
 	s.Equal("notes.txt", f.Name)
@@ -445,7 +453,7 @@ func (s *FileServiceTestSuite) TestFinishUpload_FolderGoneLeavesNothingBehind() 
 	path := s.writePartial("hello")
 	before := s.dirEntries()
 
-	_, err := svc.FinishUpload(context.Background(), userID, folder.ID, "notes.txt", path)
+	_, err := svc.FinishUpload(context.Background(), userID, folder.ID, filepath.Base(path), "notes.txt", path)
 
 	status, msg := apperr.Resolve(err)
 	s.Equal(http.StatusNotFound, status)
@@ -457,7 +465,7 @@ func (s *FileServiceTestSuite) TestFinishUpload_FolderGoneLeavesNothingBehind() 
 
 // The limit counts the user's live files and trash. A trash group marked for a permanent delete and other users' files
 // do not count, and a user without a limit has no cap.
-func (s *FileServiceTestSuite) TestCheckUpload_StorageLimit() {
+func (s *FileServiceTestSuite) TestStartUpload_StorageLimit() {
 	alice := s.seedUserWithEmail("alice@example.com")
 	bob := s.seedUserWithEmail("bob@example.com")
 	svc := s.TC.Services.FileService
@@ -469,28 +477,28 @@ func (s *FileServiceTestSuite) TestCheckUpload_StorageLimit() {
 	s.Require().NoError(svc.Purge(context.Background(), alice, []int64{purged}))
 	s.setStorageLimit(alice, 2<<30)
 
-	s.Require().NoError(svc.CheckUpload(context.Background(), alice, 0, "fits.mkv", 512<<20))
-	err := svc.CheckUpload(context.Background(), alice, 0, "big.mkv", 600<<20)
+	err := svc.StartUpload(context.Background(), alice, 0, s.uploadID(), "big.mkv", 600<<20)
 	status, msg := apperr.Resolve(err)
 	s.Equal(http.StatusRequestEntityTooLarge, status)
 	s.Equal("not enough storage space: this needs 600 MB, and 512 MB of your 2.0 GB limit is left", msg)
+	s.Require().NoError(svc.StartUpload(context.Background(), alice, 0, s.uploadID(), "fits.mkv", 512<<20))
 
-	s.NoError(svc.CheckUpload(context.Background(), bob, 0, "big.mkv", 10<<30))
+	s.NoError(svc.StartUpload(context.Background(), bob, 0, s.uploadID(), "big.mkv", 10<<30))
 }
 
 // A limit below what the user takes leaves nothing, and says so.
-func (s *FileServiceTestSuite) TestCheckUpload_OverLimit() {
+func (s *FileServiceTestSuite) TestStartUpload_OverLimit() {
 	userID := s.seedUser()
 	s.seedFileWith(userID, "film.mkv", "video/webm", 3<<30, 0)
 	s.setStorageLimit(userID, 2<<30)
 
-	err := s.TC.Services.FileService.CheckUpload(context.Background(), userID, 0, "a.txt", 1)
+	err := s.TC.Services.FileService.StartUpload(context.Background(), userID, 0, s.uploadID(), "a.txt", 1)
 
 	s.Equal("not enough storage space: this needs 1 B, and 0 B of your 2.0 GB limit is left", s.errorMessage(err))
 }
 
-// Uploads that started together all pass the first check, so the finish checks again. A file that does not fit
-// leaves nothing behind, and one that fills the limit to the byte goes in.
+// The finish checks again, for an upload with no hold (one from before the holds) or a limit that went down while it
+// ran. A file that does not fit leaves nothing behind, and one that fills the limit to the byte goes in.
 func (s *FileServiceTestSuite) TestFinishUpload_StorageLimit() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -499,7 +507,7 @@ func (s *FileServiceTestSuite) TestFinishUpload_StorageLimit() {
 	path := s.writePartial("123456")
 	before := s.dirEntries()
 
-	_, err := svc.FinishUpload(context.Background(), userID, 0, "b.txt", path)
+	_, err := svc.FinishUpload(context.Background(), userID, 0, filepath.Base(path), "b.txt", path)
 
 	status, msg := apperr.Resolve(err)
 	s.Equal(http.StatusRequestEntityTooLarge, status)
@@ -510,6 +518,143 @@ func (s *FileServiceTestSuite) TestFinishUpload_StorageLimit() {
 
 	s.upload(userID, 0, "c.txt", "12345")
 	s.Equal(2, s.fileRows())
+}
+
+// The finish turns the upload's hold into the file in one step, so its bytes count once, and other holds still count.
+// A failed finish frees its hold too: the upload is over.
+func (s *FileServiceTestSuite) TestFinishUpload_TurnsHoldIntoFile() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	s.setStorageLimit(userID, 11)
+	own, other, late := s.startPartial(userID, 6, 6, 0), s.uploadID(), s.startPartial(userID, 1, 1, 0)
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, own, "a.txt", 6))
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, other, "b.txt", 4))
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, late, "c.txt", 1))
+
+	_, err := svc.FinishUpload(context.Background(), userID, 0, own, "a.txt", s.partialPath(own))
+	s.Require().NoError(err)
+	s.Equal(map[string]int64{other: 4, late: 1}, s.uploadHolds(userID))
+
+	s.setStorageLimit(userID, 10)
+	_, err = svc.FinishUpload(context.Background(), userID, 0, late, "c.txt", s.partialPath(late))
+	s.Equal("not enough storage space: this needs 1 B, and 0 B of your 10 B limit is left (uploads and copies in progress take 4 B)",
+		s.errorMessage(err))
+	s.Equal(map[string]int64{other: 4}, s.uploadHolds(userID))
+	s.Equal(1, s.fileRows())
+}
+
+// A finish that fails because the client hung up still frees its hold.
+func (s *FileServiceTestSuite) TestFinishUpload_CancelledFreesHold() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	id := s.startPartial(userID, 6, 6, 0)
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, id, "a.txt", 6))
+	ctx, cancel := context.WithCancel(context.Background())
+	cancel()
+
+	_, err := svc.FinishUpload(ctx, userID, 0, id, "a.txt", s.partialPath(id))
+
+	s.Require().ErrorIs(err, context.Canceled)
+	s.Empty(s.uploadHolds(userID))
+	s.Equal(0, s.fileRows())
+}
+
+// A new file needs no space, so it goes in at the limit, but not over it. One that fails leaves no row or bytes.
+func (s *FileServiceTestSuite) TestCreateFile_StorageLimit() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	s.upload(userID, 0, "a.txt", "12345")
+	s.setStorageLimit(userID, 5)
+
+	_, err := svc.CreateFile(context.Background(), userID, 0, "at-limit.txt")
+	s.Require().NoError(err)
+
+	s.setStorageLimit(userID, 4)
+	rows := s.fileRows()
+	before := s.dirEntries()
+	_, err = svc.CreateFile(context.Background(), userID, 0, "over.txt")
+
+	status, msg := apperr.Resolve(err)
+	s.Equal(http.StatusRequestEntityTooLarge, status)
+	s.Equal("not enough storage space: you are over your 4 B limit", msg)
+	s.Equal(rows, s.fileRows())
+	s.Equal(before, s.dirEntries())
+}
+
+// An upload in progress holds its full length until it finishes or is cancelled, so uploads that run together cannot
+// pass the limit. Other users' uploads do not count, and a user cannot cancel another user's hold.
+func (s *FileServiceTestSuite) TestStartUpload_CountsHolds() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	s.upload(alice, 0, "a.txt", "12345")
+	held, bobs := s.uploadID(), s.uploadID()
+	s.Require().NoError(svc.StartUpload(context.Background(), alice, 0, held, "film.mkv", 30))
+	s.Require().NoError(svc.StartUpload(context.Background(), bob, 0, bobs, "film.mkv", 100))
+	s.setStorageLimit(alice, 50)
+
+	err := svc.StartUpload(context.Background(), alice, 0, s.uploadID(), "big.txt", 16)
+	s.Equal("not enough storage space: this needs 16 B, and 15 B of your 50 B limit is left (uploads and copies in progress take 30 B)",
+		s.errorMessage(err))
+	s.Require().NoError(svc.StartUpload(context.Background(), alice, 0, s.uploadID(), "fits.txt", 15))
+
+	s.Require().NoError(svc.CancelUpload(context.Background(), alice, bobs))
+	s.Equal(map[string]int64{bobs: 100}, s.uploadHolds(bob))
+	s.Require().NoError(svc.CancelUpload(context.Background(), alice, held))
+	s.NoError(svc.StartUpload(context.Background(), alice, 0, s.uploadID(), "again.mkv", 30))
+}
+
+// Uploads and copies that start together cannot pass the limit together: each one checks and takes its space in one
+// step under the user's tree lock.
+func (s *FileServiceTestSuite) TestUploadAndCopy_LimitHoldsUnderRace() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	a := s.upload(userID, 0, "a.txt", "123456")
+	folders := make([]int64, 5)
+	for i := range folders {
+		folders[i] = s.createFolder(userID, 0, fmt.Sprintf("Folder %d", i)).ID
+	}
+	s.setStorageLimit(userID, 18)
+	resp := apperr.NewResponder(zap.NewNop())
+	handler := file.NewFileHandler(svc, config.DownloadConfig{TimeoutSeconds: 60}, resp)
+	tus, err := uploads.NewHandler(s.TC.UploadDir, "/uploads/", handler.UploadHooks(), resp, zap.NewNop())
+	s.Require().NoError(err)
+	creates := make([]*httptest.ResponseRecorder, len(folders))
+	copyErrs := make([]error, len(folders))
+	s.openConnections(len(creates) + len(copyErrs))
+
+	var wg sync.WaitGroup
+	for i := range folders {
+		wg.Go(func() {
+			req := httptest.NewRequest(http.MethodPost, "/uploads/", nil)
+			req.Header.Set("Tus-Resumable", "1.0.0")
+			req.Header.Set("Upload-Length", "6")
+			req.Header.Set("Upload-Metadata", "filename "+base64.StdEncoding.EncodeToString([]byte("b.txt")))
+			creates[i] = httptest.NewRecorder()
+			tus.ServeHTTP(creates[i], req.WithContext(middleware.WithUserID(req.Context(), userID)))
+		})
+		wg.Go(func() { copyErrs[i] = svc.Copy(context.Background(), userID, folders[i], []int64{a.ID}) })
+	}
+	wg.Wait()
+
+	var passed int
+	for _, w := range creates {
+		if w.Code != http.StatusCreated {
+			s.Equal(http.StatusRequestEntityTooLarge, w.Code, w.Body.String())
+			continue
+		}
+		passed++
+		id := filepath.Base(w.Header().Get("Location"))
+		s.T().Cleanup(func() { _ = uploads.Remove(s.TC.UploadDir, id) })
+	}
+	for _, err := range copyErrs {
+		if err == nil {
+			passed++
+			continue
+		}
+		s.Contains(s.errorMessage(err), "not enough storage space")
+	}
+	s.Equal(2, passed)
 }
 
 // A new file is empty bytes on disk. Its type is sniffed like an upload's, so the name's extension does not set it.
@@ -827,7 +972,7 @@ func (s *FileServiceTestSuite) TestFinishUploadAndCreateFolder_ParallelWithTrash
 	for i := range n {
 		wg.Go(func() { trashErrs[i] = svc.Trash(context.Background(), userID, []int64{folders[i]}) })
 		wg.Go(func() {
-			_, createErrs[2*i] = svc.FinishUpload(context.Background(), userID, folders[i], "new.txt", partials[i])
+			_, createErrs[2*i] = svc.FinishUpload(context.Background(), userID, folders[i], filepath.Base(partials[i]), "new.txt", partials[i])
 		})
 		wg.Go(func() { _, createErrs[2*i+1] = svc.CreateFolder(context.Background(), userID, folders[i], "New") })
 	}
@@ -2919,7 +3064,7 @@ func (s *FileServiceTestSuite) TestCopy_FilesAndFolders() {
 }
 
 // A copy needs the bytes of its files and of the folder trees under it. One that does not fit adds nothing, and one
-// that fills the limit to the byte goes in. An empty folder needs nothing, so it copies even over the limit.
+// that fills the limit to the byte goes in. An empty folder needs nothing, so it copies at the limit, but not over it.
 func (s *FileServiceTestSuite) TestCopy_StorageLimit() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -2939,9 +3084,182 @@ func (s *FileServiceTestSuite) TestCopy_StorageLimit() {
 	s.Equal(7, s.fileRows())
 
 	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
-	s.setStorageLimit(userID, 5)
+	s.workCopyJobs()
+	s.setStorageLimit(userID, 10)
+	err = svc.Copy(context.Background(), userID, archive.ID, []int64{empty.ID})
+	s.Equal("not enough storage space: you are over your 10 B limit", s.errorMessage(err))
+	s.setStorageLimit(userID, 11)
 	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{empty.ID}))
-	s.Len(s.copyJobs(), 2)
+	s.Len(s.copyJobs(), 1)
+}
+
+// A folder copy holds what its job still has to add: the rows under its source minus the rows the job has added. The
+// hold ends with the job, so no byte counts twice. A file copy has its size from the start, and uploads count too.
+func (s *FileServiceTestSuite) TestCopy_HoldsWhatTheJobStillAdds() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	x := s.upload(userID, photos.ID, "x.txt", "xx")
+	s.upload(userID, cars.ID, "y.txt", "yyy")
+	a := s.upload(userID, 0, "a.txt", "a")
+	archive := s.createFolder(userID, 0, "Archive")
+	s.setStorageLimit(userID, 14)
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID, a.ID}))
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "b.txt", 1))
+
+	err := svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "c.txt", 2)
+	s.Equal("not enough storage space: this needs 2 B, and 1 B of your 14 B limit is left (uploads and copies in progress take 6 B)",
+		s.errorMessage(err))
+
+	s.addCopy(s.childID(userID, archive.ID, "Photos"), x.ID)
+	err = svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "c.txt", 2)
+	s.Equal("not enough storage space: this needs 2 B, and 1 B of your 14 B limit is left (uploads and copies in progress take 4 B)",
+		s.errorMessage(err))
+
+	s.workCopyJobs()
+	err = svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "c.txt", 2)
+	s.Equal("not enough storage space: this needs 2 B, and 1 B of your 14 B limit is left (uploads and copies in progress take 1 B)",
+		s.errorMessage(err))
+	s.NoError(svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "c.txt", 1))
+}
+
+// The copy hold picks the rows the way the job does. A source row that the job copied and that then goes to the trash
+// does not lower the hold of the rows still to copy. While the user has room for used once more per folder copy, the
+// check passes without the walk.
+func (s *FileServiceTestSuite) TestCopy_HoldMatchesTheJob() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	x := s.upload(userID, photos.ID, "x.txt", "xx")
+	s.upload(userID, cars.ID, "y.txt", "yyy")
+	archive := s.createFolder(userID, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+	s.Equal(int64(5), s.copyHold(userID))
+
+	s.setStorageLimit(userID, 11)
+	err := svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "big.txt", 2)
+	s.Equal("not enough storage space: this needs 2 B, and 1 B of your 11 B limit is left (uploads and copies in progress take 5 B)",
+		s.errorMessage(err))
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "fits.txt", 1))
+	s.setStorageLimit(userID, 100)
+
+	s.addCopy(s.childID(userID, archive.ID, "Photos"), x.ID)
+	s.Equal(int64(3), s.copyHold(userID))
+	s.Require().NoError(svc.Trash(context.Background(), userID, []int64{x.ID}))
+	s.Equal(int64(3), s.copyHold(userID))
+
+	s.workCopyJobs()
+	s.Equal(int64(0), s.copyHold(userID))
+}
+
+// A folder copy in progress also copies what goes into its source, at any depth, so an upload there needs its size once
+// more for each such copy, at the start and at the finish. An upload elsewhere needs its size once.
+func (s *FileServiceTestSuite) TestUpload_CountsCopiesThatReadTheFolder() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	s.upload(userID, photos.ID, "x.txt", "xx")
+	archive := s.createFolder(userID, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+	s.setStorageLimit(userID, 9)
+
+	err := svc.StartUpload(context.Background(), userID, cars.ID, s.uploadID(), "a.txt", 3)
+	s.Equal("not enough storage space: this needs 6 B, 3 B of it for copies in progress that read this folder, "+
+		"and 5 B of your 9 B limit is left (uploads and copies in progress take 2 B)", s.errorMessage(err))
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "a.txt", 3))
+
+	late := s.startPartial(userID, 1, 1, 0)
+	s.Require().NoError(svc.StartUpload(context.Background(), userID, cars.ID, late, "b.txt", 1))
+	_, err = svc.FinishUpload(context.Background(), userID, cars.ID, late, "b.txt", s.partialPath(late))
+	s.Require().NoError(err)
+	s.Equal(int64(3), s.copyHold(userID))
+
+	err = svc.StartUpload(context.Background(), userID, 0, s.uploadID(), "c.txt", 1)
+	s.Equal("not enough storage space: this needs 1 B, and 0 B of your 9 B limit is left (uploads and copies in progress take 6 B)",
+		s.errorMessage(err))
+}
+
+// A copy cannot go into a folder that a copy in progress reads, at any depth, and a folder with a copy in progress
+// inside it cannot be copied. Either way the running copy would copy only part, so copies never nest while they run.
+func (s *FileServiceTestSuite) TestCopy_NeverNestsWhileCopying() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	b := s.upload(userID, 0, "b.txt", "bbb")
+	archive := s.createFolder(userID, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+
+	for _, into := range []int64{photos.ID, cars.ID} {
+		err := svc.Copy(context.Background(), userID, into, []int64{b.ID})
+		s.Equal("a copy in progress reads this folder, so nothing can be copied into it until that copy ends", s.errorMessage(err))
+	}
+	other := s.createFolder(userID, 0, "Other")
+	err := svc.Copy(context.Background(), userID, other.ID, []int64{archive.ID})
+	s.Equal("Archive has items that are still copying", s.errorMessage(err))
+	s.Len(s.copyJobs(), 1)
+
+	s.workCopyJobs()
+	s.Require().NoError(svc.Copy(context.Background(), userID, cars.ID, []int64{b.ID}))
+	s.Require().NoError(svc.Copy(context.Background(), userID, other.ID, []int64{archive.ID}))
+}
+
+// A folder copy in progress also copies what moves into its source, so that move needs space. A move inside the source,
+// or out of it, adds nothing to the copy and passes at the limit. An item that copies, or has a copy in progress
+// inside it, cannot move into the source. A move that fails changes nothing.
+func (s *FileServiceTestSuite) TestMove_IntoFolderThatACopyReads() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	x := s.upload(userID, photos.ID, "x.txt", "xx")
+	b := s.upload(userID, 0, "b.txt", "bbb")
+	other := s.createFolder(userID, 0, "Other")
+	s.Require().NoError(svc.Copy(context.Background(), userID, other.ID, []int64{b.ID}))
+	archive := s.createFolder(userID, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+	s.setStorageLimit(userID, 11)
+
+	s.Require().NoError(svc.Move(context.Background(), userID, cars.ID, []int64{x.ID}))
+	err := svc.Move(context.Background(), userID, photos.ID, []int64{b.ID})
+	s.Equal("not enough storage space: copies in progress copy these items too, which needs 3 B, and 1 B of your 11 B limit "+
+		"is left (uploads and copies in progress take 2 B)", s.errorMessage(err))
+	s.Equal(int64(0), s.parentOf(b.ID))
+
+	err = svc.Move(context.Background(), userID, photos.ID, []int64{other.ID})
+	s.Equal("Other has items that are still copying, and a copy in progress reads this folder", s.errorMessage(err))
+	err = svc.Move(context.Background(), userID, photos.ID, []int64{s.childID(userID, other.ID, "b.txt")})
+	s.Equal("b.txt is still copying, and a copy in progress reads this folder", s.errorMessage(err))
+
+	s.Require().NoError(svc.Move(context.Background(), userID, 0, []int64{x.ID}))
+	s.Require().NoError(svc.Move(context.Background(), userID, photos.ID, []int64{b.ID}))
+	s.Equal(int64(3), s.copyHold(userID))
+}
+
+// A folder copy in progress also copies what comes back into its source from the trash, so that restore needs space.
+// A restore that fails leaves the item in the trash.
+func (s *FileServiceTestSuite) TestRestore_IntoFolderThatACopyReads() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	s.upload(userID, photos.ID, "x.txt", "xx")
+	y := s.upload(userID, photos.ID, "y.txt", "yyy")
+	s.Require().NoError(svc.Trash(context.Background(), userID, []int64{y.ID}))
+	archive := s.createFolder(userID, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+	s.setStorageLimit(userID, 9)
+
+	err := svc.Restore(context.Background(), userID, []int64{y.ID})
+	s.Equal("not enough storage space: copies in progress copy these items too, which needs 3 B, and 2 B of your 9 B limit "+
+		"is left (uploads and copies in progress take 2 B)", s.errorMessage(err))
+	s.Equal(int64(2), s.copyHold(userID))
+
+	s.setStorageLimit(userID, 10)
+	s.Require().NoError(svc.Restore(context.Background(), userID, []int64{y.ID}))
+	s.Equal(int64(5), s.copyHold(userID))
 }
 
 // The dashboard shows the user's limit, and nil without one.
@@ -3294,6 +3612,8 @@ func (s *FileServiceTestSuite) TestCopyItems_NameClashFromRenameInSource() {
 }
 
 // x.txt went to the trash before the job got to Docs, and n.txt in Docs is a copy that is not done. Both are left out.
+// Copy refuses to copy a folder with a copy in progress inside it, so the test adds n.txt by hand: the job must still
+// skip such a row.
 func (s *FileServiceTestSuite) TestCopyItems_LeavesOutDeletedAndUnfinishedItems() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -3303,8 +3623,12 @@ func (s *FileServiceTestSuite) TestCopyItems_LeavesOutDeletedAndUnfinishedItems(
 	notes := s.createFolder(userID, 0, "Notes")
 	n := s.upload(userID, notes.ID, "n.txt", "n")
 	archive := s.createFolder(userID, 0, "Archive")
-	s.Require().NoError(svc.Copy(context.Background(), userID, docs.ID, []int64{n.ID}))
 	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{docs.ID}))
+	_, err := s.TC.DB.ExecContext(context.Background(), `
+		INSERT INTO files (user_id, parent_id, name, storage_key, content_type, size_bytes, copied_from_id, copy_requested_at)
+		SELECT user_id, $1, name, md5(random()::text), content_type, size_bytes, id, NOW()
+		FROM files WHERE id = $2`, docs.ID, n.ID)
+	s.Require().NoError(err)
 	s.Require().NoError(svc.Trash(context.Background(), userID, []int64{x.ID}))
 	docsCopy := s.copiesOf(docs.ID)[0]
 
@@ -3314,7 +3638,8 @@ func (s *FileServiceTestSuite) TestCopyItems_LeavesOutDeletedAndUnfinishedItems(
 }
 
 // Archive, with the copy root in it, moved into Docs during the copy. The job copies Archive, finds its own copy
-// root there, and leaves it out. So it does not copy what it makes.
+// root there, and leaves it out. So it does not copy what it makes. Move refuses this move, so the test moves Archive
+// by hand: the job must still not copy its own copy.
 func (s *FileServiceTestSuite) TestCopyItems_DoesNotCopyItsOwnCopy() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -3322,7 +3647,10 @@ func (s *FileServiceTestSuite) TestCopyItems_DoesNotCopyItsOwnCopy() {
 	s.upload(userID, docs.ID, "x.txt", "x")
 	archive := s.createFolder(userID, 0, "Archive")
 	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{docs.ID}))
-	s.Require().NoError(svc.Move(context.Background(), userID, docs.ID, []int64{archive.ID}))
+	err := svc.Move(context.Background(), userID, docs.ID, []int64{archive.ID})
+	s.Equal("Archive has items that are still copying, and a copy in progress reads this folder", s.errorMessage(err))
+	_, err = s.TC.DB.ExecContext(context.Background(), `UPDATE files SET parent_id = $1 WHERE id = $2`, docs.ID, archive.ID)
+	s.Require().NoError(err)
 	docsCopy := s.copiesOf(docs.ID)[0]
 
 	s.workCopyJobs()
@@ -4400,6 +4728,36 @@ func (s *FileServiceTestSuite) TestSweepUploads_RemovesStaleUploads() {
 	}, removed)
 }
 
+// The sweep frees the hold of each stale upload, of an upload that got no byte for an hour, and a hold whose upload files
+// are gone for an hour. The hold of an old upload that still gets bytes stays, and so do a young upload with no byte
+// yet and a young hold with no files yet: tusd can still be making them.
+func (s *FileServiceTestSuite) TestSweepUploads_FreesHolds() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	stale, fresh := s.startPartial(userID, 100, 40, 25), s.startPartial(userID, 100, 40, 23)
+	empty, youngEmpty := s.startPartial(userID, 100, 0, 2), s.startPartial(userID, 100, 0, 0)
+	lost, young := s.uploadID(), s.uploadID()
+	for _, id := range []string{stale, fresh, empty, youngEmpty, lost, young} {
+		s.Require().NoError(svc.StartUpload(context.Background(), userID, 0, id, "film.mp4", 100))
+	}
+	for _, id := range []string{stale, fresh, empty, lost} {
+		_, err := s.TC.DB.ExecContext(context.Background(),
+			`UPDATE uploads SET created_at = NOW() - INTERVAL '2 hours' WHERE id = $1`, id)
+		s.Require().NoError(err)
+	}
+
+	s.Require().NoError(svc.SweepUploads(context.Background()))
+
+	s.Equal(map[string]int64{fresh: 100, youngEmpty: 100, young: 100}, s.uploadHolds(userID))
+	s.NotContains(s.partialEntries(), empty)
+	s.Contains(s.partialEntries(), youngEmpty)
+	freed := map[string][2]any{}
+	for _, fields := range s.logs("freed the hold of a lost upload") {
+		freed[fields["upload_id"].(string)] = [2]any{fields["user_id"], fields["size_bytes"]}
+	}
+	s.Equal(map[string][2]any{lost: {userID, int64(100)}}, freed)
+}
+
 // The orphan sweep reads only the top of the upload dir, so it never removes a partial upload.
 func (s *FileServiceTestSuite) TestSweepOrphans_SkipsPartialDir() {
 	userID := s.seedUser()
@@ -5025,7 +5383,8 @@ func (s *FileServiceTestSuite) upload(userID, parentID int64, name, content stri
 
 // finishUpload adds a file the way a chunked upload does: the bytes wait in the partial dir, then FinishUpload.
 func (s *FileServiceTestSuite) finishUpload(userID, parentID int64, name, content string) (*file.File, error) {
-	return s.TC.Services.FileService.FinishUpload(context.Background(), userID, parentID, name, s.writePartial(content))
+	path := s.writePartial(content)
+	return s.TC.Services.FileService.FinishUpload(context.Background(), userID, parentID, filepath.Base(path), name, path)
 }
 
 // startPartial starts a chunked upload of length bytes through tusd's file store, writes the first written bytes, and
@@ -5061,6 +5420,52 @@ func (s *FileServiceTestSuite) partialPath(name string) string {
 func (s *FileServiceTestSuite) agePartial(name string, hoursAgo int) {
 	at := time.Now().Add(-time.Duration(hoursAgo) * time.Hour)
 	s.Require().NoError(os.Chtimes(s.partialPath(name), at, at))
+}
+
+// copyHold is what the user's folder copies still have to add.
+func (s *FileServiceTestSuite) copyHold(userID int64) int64 {
+	held, err := s.TC.Queries.SumCopyingBytes(context.Background(), userID)
+	s.Require().NoError(err)
+	return held
+}
+
+func (s *FileServiceTestSuite) uploadID() string {
+	id, err := utils.NewStorageKey()
+	s.Require().NoError(err)
+	return id
+}
+
+// uploadHolds maps each upload the user holds space for to its bytes.
+func (s *FileServiceTestSuite) uploadHolds(userID int64) map[string]int64 {
+	rows, err := s.TC.DB.QueryContext(context.Background(), `SELECT id, size_bytes FROM uploads WHERE user_id = $1`, userID)
+	s.Require().NoError(err)
+	defer func() { _ = rows.Close() }()
+	holds := map[string]int64{}
+	for rows.Next() {
+		var id string
+		var size int64
+		s.Require().NoError(rows.Scan(&id, &size))
+		holds[id] = size
+	}
+	s.Require().NoError(rows.Err())
+	return holds
+}
+
+// openConnections keeps n open database connections until the test ends, so n requests run side by side at once
+// instead of one after another while each opens its connection.
+func (s *FileServiceTestSuite) openConnections(n int) {
+	s.TC.DB.SetMaxIdleConns(n)
+	// 2 is the database/sql default. The test DB keeps it, because setup.go opens the DB with no pool settings.
+	s.T().Cleanup(func() { s.TC.DB.SetMaxIdleConns(2) })
+	conns := make([]*sql.Conn, n)
+	for i := range conns {
+		conn, err := s.TC.DB.Conn(context.Background())
+		s.Require().NoError(err)
+		conns[i] = conn
+	}
+	for _, conn := range conns {
+		s.Require().NoError(conn.Close())
+	}
 }
 
 // partialEntries lists the partial upload dir, sorted by name.

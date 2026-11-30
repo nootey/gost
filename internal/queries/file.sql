@@ -314,21 +314,23 @@ SELECT folder_id::bigint AS folder_id, SUM(size_bytes)::bigint AS size_bytes FRO
 GROUP BY folder_id;
 
 -- name: SumTreeBytes :one
--- The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
--- row it has already seen, so a loop in the data ends the walk.
+-- The bytes of the live items in ids and of the live rows at any depth under the folders among them, each row once.
+-- copying_item_id is the first of the items that still copies or has a live row under it that still copies, 0 for
+-- none. UNION drops a row it has already seen, so a loop in the data ends the walk.
 WITH RECURSIVE down AS (
-    SELECT files.id, files.size_bytes
+    SELECT files.id AS item_id, files.id, files.size_bytes, files.copy_requested_at
     FROM files
     WHERE files.user_id = sqlc.arg(user_id)
       AND files.id = ANY(sqlc.arg(ids)::bigint[])
       AND files.trashed_at IS NULL
     UNION
-    SELECT f.id, f.size_bytes
+    SELECT down.item_id, f.id, f.size_bytes, f.copy_requested_at
     FROM files f
     JOIN down ON f.parent_id = down.id
     WHERE f.trashed_at IS NULL
 )
-SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM down;
+SELECT (SELECT COALESCE(SUM(rows.size_bytes), 0) FROM (SELECT DISTINCT id, size_bytes FROM down) rows)::bigint AS size_bytes,
+       COALESCE((SELECT MIN(item_id) FROM down WHERE copy_requested_at IS NOT NULL), 0)::bigint AS copying_item_id;
 
 -- name: ListTakenNames :many
 -- The names in names that a live item in the folder already has.
@@ -526,6 +528,71 @@ WHERE f.user_id = ANY(sqlc.arg(ids)::bigint[])
       AND r.purge_requested_at IS NOT NULL
   )
 GROUP BY f.user_id;
+
+-- name: CountCopyingFolders :one
+-- The user's folder copies in progress. The space check reads it before the slower SumCopyingBytes.
+SELECT COUNT(*)::bigint FROM files
+WHERE user_id = sqlc.arg(user_id)
+  AND copy_requested_at IS NOT NULL
+  AND storage_key IS NULL
+  AND trashed_at IS NULL;
+
+-- name: CountCopiesReading :one
+-- The folder copies in progress that also copy what goes into the folder: those whose source is the folder or a
+-- folder above it. Like SumCopyingBytes, the walk up passes only live rows that do not copy, because the copy job
+-- stops at the others. UNION drops a row it has already seen, so a loop in the data ends the walk.
+WITH RECURSIVE up AS (
+    SELECT f.id, f.parent_id, (f.trashed_at IS NULL AND f.copy_requested_at IS NULL) AS open
+    FROM files f
+    WHERE f.user_id = sqlc.arg(user_id)
+      AND f.id = sqlc.arg(folder_id)
+    UNION
+    SELECT p.id, p.parent_id, (p.trashed_at IS NULL AND p.copy_requested_at IS NULL)
+    FROM up
+    JOIN files p ON p.id = up.parent_id
+    WHERE up.open
+)
+SELECT COUNT(*)::bigint FROM up
+JOIN files c ON c.copied_from_id = up.id
+WHERE c.user_id = sqlc.arg(user_id)
+  AND c.copy_requested_at IS NOT NULL
+  AND c.storage_key IS NULL
+  AND c.trashed_at IS NULL;
+
+-- name: SumCopyingBytes :one
+-- The bytes the user's folder copies still have to add. It picks the rows the way the copy job does (ListCopyFolders,
+-- ListUncopiedChildren): under each copy folder, each live source row with no copy in it yet, and all under such a
+-- row when it is a folder. A row that still copies is left out with all under it, because the job skips it. A file
+-- copy has its size from the start. UNION counts a row once per copy root, and a loop in the data ends the walk.
+WITH RECURSIVE copy_folders AS (
+    SELECT c.id AS root_id, c.id, c.copied_from_id FROM files c
+    WHERE c.user_id = sqlc.arg(user_id)
+      AND c.copy_requested_at IS NOT NULL
+      AND c.storage_key IS NULL
+      AND c.trashed_at IS NULL
+    UNION
+    SELECT copy_folders.root_id, f.id, f.copied_from_id
+    FROM copy_folders
+    JOIN files f ON f.parent_id = copy_folders.id
+    WHERE f.copied_from_id IS NOT NULL
+      AND f.storage_key IS NULL
+      AND f.trashed_at IS NULL
+), left_to_copy AS (
+    SELECT copy_folders.root_id, s.id, s.size_bytes
+    FROM copy_folders
+    JOIN files s ON s.parent_id = copy_folders.copied_from_id
+    WHERE s.user_id = sqlc.arg(user_id)
+      AND s.trashed_at IS NULL
+      AND s.copy_requested_at IS NULL
+      AND NOT EXISTS (SELECT 1 FROM files c WHERE c.copied_from_id = s.id AND c.parent_id = copy_folders.id)
+    UNION
+    SELECT left_to_copy.root_id, f.id, f.size_bytes
+    FROM left_to_copy
+    JOIN files f ON f.parent_id = left_to_copy.id
+    WHERE f.trashed_at IS NULL
+      AND f.copy_requested_at IS NULL
+)
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM left_to_copy;
 
 -- name: ListKindTotals :many
 -- Counts the user's live files and adds up their sizes by extension and sniffed type, so the service can sort them

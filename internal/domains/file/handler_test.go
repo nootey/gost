@@ -119,9 +119,16 @@ func (suite *FileHandlerTestSuite) tus(method, path string, userID int64, header
 	return w
 }
 
-// createUpload starts an upload of notes.txt in folder 5 and returns its URL.
+// createUpload starts an upload of notes.txt in folder 5 and returns its URL. The service gets the upload's ID.
 func (suite *FileHandlerTestSuite) createUpload(size int64, extraMeta ...string) string {
-	suite.mockService.EXPECT().CheckUpload(mock.Anything, testUserID, int64(5), "notes.txt", size).Return(nil).Once()
+	var id string
+	suite.mockService.EXPECT().
+		StartUpload(mock.Anything, testUserID, int64(5), mock.Anything, "notes.txt", size).
+		RunAndReturn(func(_ context.Context, _, _ int64, uploadID, _ string, _ int64) error {
+			id = uploadID
+			return nil
+		}).
+		Once()
 
 	meta := tusMeta(append([]string{"filename", "notes.txt", "parent_id", "5"}, extraMeta...)...)
 	w := suite.tus(http.MethodPost, "/uploads/", testUserID, map[string]string{
@@ -129,7 +136,19 @@ func (suite *FileHandlerTestSuite) createUpload(size int64, extraMeta ...string)
 		"Upload-Metadata": meta,
 	}, "")
 	suite.Require().Equal(http.StatusCreated, w.Code, w.Body.String())
-	return w.Header().Get("Location")
+	loc := w.Header().Get("Location")
+	suite.Require().Equal("/uploads/"+id, loc)
+	return loc
+}
+
+// lockPartialDir makes the partial dir read only until the test ends, so tusd fails to add or remove an upload.
+func (suite *FileHandlerTestSuite) lockPartialDir() {
+	if os.Geteuid() == 0 {
+		suite.T().Skip("root writes to a read only dir")
+	}
+	dir := filepath.Join(suite.uploadDir, uploads.PartialDir)
+	suite.Require().NoError(os.Chmod(dir, 0o500))
+	suite.T().Cleanup(func() { _ = os.Chmod(dir, 0o750) })
 }
 
 // partialFiles lists what the uploads left in the partial dir.
@@ -156,8 +175,8 @@ func (suite *FileHandlerTestSuite) TestChunkedUpload_Success() {
 	suite.Equal("5", w.Header().Get("Upload-Offset"))
 
 	suite.mockService.EXPECT().
-		FinishUpload(mock.Anything, testUserID, int64(5), "notes.txt", mock.Anything).
-		RunAndReturn(func(_ context.Context, _, _ int64, _, path string) (*file.File, error) {
+		FinishUpload(mock.Anything, testUserID, int64(5), filepath.Base(loc), "notes.txt", mock.Anything).
+		RunAndReturn(func(_ context.Context, _, _ int64, _, _, path string) (*file.File, error) {
 			suite.Equal(filepath.Join(suite.uploadDir, uploads.PartialDir), filepath.Dir(path))
 			content, err := os.ReadFile(path)
 			suite.Require().NoError(err)
@@ -180,9 +199,9 @@ func (suite *FileHandlerTestSuite) TestChunkedUpload_Success() {
 }
 
 func (suite *FileHandlerTestSuite) TestChunkedUpload_AtRoot() {
-	suite.mockService.EXPECT().CheckUpload(mock.Anything, testUserID, int64(0), "notes.txt", int64(1)).Return(nil).Once()
+	suite.mockService.EXPECT().StartUpload(mock.Anything, testUserID, int64(0), mock.Anything, "notes.txt", int64(1)).Return(nil).Once()
 	suite.mockService.EXPECT().
-		FinishUpload(mock.Anything, testUserID, int64(0), "notes.txt", mock.Anything).
+		FinishUpload(mock.Anything, testUserID, int64(0), mock.Anything, "notes.txt", mock.Anything).
 		Return(&file.File{ID: 1, Name: "notes.txt"}, nil).
 		Once()
 
@@ -223,7 +242,7 @@ func (suite *FileHandlerTestSuite) TestChunkedUpload_Unauthenticated() {
 
 func (suite *FileHandlerTestSuite) TestChunkedUpload_CreateRejects() {
 	suite.mockService.EXPECT().
-		CheckUpload(mock.Anything, testUserID, int64(0), "notes.txt", int64(1)).
+		StartUpload(mock.Anything, testUserID, int64(0), mock.Anything, "notes.txt", int64(1)).
 		Return(apperr.New(apperr.KindNotFound, "folder not found")).
 		Once()
 
@@ -258,7 +277,7 @@ func (suite *FileHandlerTestSuite) TestChunkedUpload_FinishFails() {
 	for _, tc := range cases {
 		loc := suite.createUpload(1)
 		suite.mockService.EXPECT().
-			FinishUpload(mock.Anything, testUserID, int64(5), "notes.txt", mock.Anything).
+			FinishUpload(mock.Anything, testUserID, int64(5), filepath.Base(loc), "notes.txt", mock.Anything).
 			Return(nil, tc.err).
 			Once()
 
@@ -270,12 +289,79 @@ func (suite *FileHandlerTestSuite) TestChunkedUpload_FinishFails() {
 	}
 }
 
+// A cancel removes the upload, then frees its hold. A POST with the method override cancels too.
 func (suite *FileHandlerTestSuite) TestChunkedUpload_Cancel() {
+	for _, override := range []bool{false, true} {
+		loc := suite.createUpload(5)
+		suite.mockService.EXPECT().
+			CancelUpload(mock.Anything, testUserID, filepath.Base(loc)).
+			RunAndReturn(func(context.Context, int64, string) error {
+				suite.Empty(suite.partialFiles())
+				return nil
+			}).
+			Once()
+
+		var w *httptest.ResponseRecorder
+		if override {
+			w = suite.tus(http.MethodPost, loc, testUserID, map[string]string{"X-HTTP-Method-Override": http.MethodDelete}, "")
+		} else {
+			w = suite.tus(http.MethodDelete, loc, testUserID, nil, "")
+		}
+
+		suite.Equal(http.StatusNoContent, w.Code, w.Body.String())
+		suite.Empty(suite.partialFiles())
+	}
+}
+
+// A hold that cannot be freed is only logged: the upload is gone already, and the upload sweep frees the hold later.
+func (suite *FileHandlerTestSuite) TestChunkedUpload_CancelFails() {
 	loc := suite.createUpload(5)
+	suite.mockService.EXPECT().CancelUpload(mock.Anything, testUserID, filepath.Base(loc)).Return(assert.AnError).Once()
 
 	w := suite.tus(http.MethodDelete, loc, testUserID, nil, "")
 
 	suite.Equal(http.StatusNoContent, w.Code)
+	suite.Empty(suite.partialFiles())
+}
+
+// An upload that tusd fails to remove keeps its hold, so it never goes on without one. The mock fails on a cancel.
+func (suite *FileHandlerTestSuite) TestChunkedUpload_CancelKeepsHoldWhenRemoveFails() {
+	loc := suite.createUpload(5)
+	suite.lockPartialDir()
+
+	w := suite.tus(http.MethodDelete, loc, testUserID, nil, "")
+
+	suite.Equal(http.StatusInternalServerError, w.Code)
+	suite.Len(suite.partialFiles(), 2)
+}
+
+// When tusd fails to make an upload after the create hook passed, the hold goes at once, so a new try of the client
+// does not hold the space again.
+func (suite *FileHandlerTestSuite) TestChunkedUpload_CreateFreesHoldWhenTusdFails() {
+	var id string
+	suite.mockService.EXPECT().
+		StartUpload(mock.Anything, testUserID, int64(0), mock.Anything, "notes.txt", int64(5)).
+		RunAndReturn(func(_ context.Context, _, _ int64, uploadID, _ string, _ int64) error {
+			id = uploadID
+			return nil
+		}).
+		Once()
+	suite.mockService.EXPECT().
+		CancelUpload(mock.Anything, testUserID, mock.Anything).
+		RunAndReturn(func(_ context.Context, _ int64, uploadID string) error {
+			suite.Equal(id, uploadID)
+			return nil
+		}).
+		Once()
+	suite.lockPartialDir()
+
+	w := suite.tus(http.MethodPost, "/uploads/", testUserID, map[string]string{
+		"Upload-Length":   "5",
+		"Upload-Metadata": tusMeta("filename", "notes.txt"),
+	}, "")
+
+	suite.Equal(http.StatusInternalServerError, w.Code)
+	suite.NotEmpty(id)
 	suite.Empty(suite.partialFiles())
 }
 
