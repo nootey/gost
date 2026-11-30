@@ -29,6 +29,18 @@ export interface StorageLimitResponse {
     user: User;
 }
 
+// The disk that holds the files and what the storage limits allow on it. A limit caps a user and holds no space back,
+// so the limits can add up to more than the disk holds.
+export interface Storage {
+    disk_total_bytes: number;
+    // Only the space a normal user can take, like the dashboard.
+    disk_free_bytes: number;
+    // The limits of the users who have one, added up.
+    limit_bytes: number;
+    // What those users can still add before they reach their limits.
+    limit_left_bytes: number;
+}
+
 // The user's own settings for the file lists and how times show. The server keeps them, so every device shares them.
 export interface Settings {
     sort_favorites_first: boolean;

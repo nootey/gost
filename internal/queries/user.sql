@@ -38,6 +38,11 @@ WHERE users.id = sqlc.arg(id)
   )
 RETURNING *;
 
+-- name: ListLimitedUsers :many
+-- The users with a storage limit who are not deleted. Root never has one: SetStorageLimit leaves it out.
+SELECT * FROM users
+WHERE deleted_at IS NULL AND storage_limit_bytes IS NOT NULL;
+
 -- name: GetUserSettings :one
 SELECT * FROM user_settings
 WHERE user_id = $1;

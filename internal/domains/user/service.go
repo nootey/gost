@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"gost/config"
 	"gost/internal/apperr"
 	"gost/internal/database"
 	"gost/internal/utils"
@@ -14,6 +15,7 @@ var errUserNotFound = apperr.New(apperr.KindNotFound, "user not found")
 type UserServiceInterface interface {
 	ListUsers(ctx context.Context, cursor string, pageSize int) (*utils.Page[*User], error)
 	SetStorageLimit(ctx context.Context, userID int64, limit *int64) (*User, error)
+	GetStorage(ctx context.Context) (*Storage, error)
 	GetSettings(ctx context.Context, userID int64) (*Settings, error)
 	SaveSettings(ctx context.Context, userID int64, settings Settings) (*Settings, error)
 }
@@ -23,12 +25,14 @@ var _ UserServiceInterface = (*UserService)(nil)
 type UserService struct {
 	queries *database.Queries
 	db      *sql.DB
+	upload  config.UploadConfig
 }
 
-func NewUserService(queries *database.Queries, db *sql.DB) *UserService {
+func NewUserService(queries *database.Queries, db *sql.DB, upload config.UploadConfig) *UserService {
 	return &UserService{
 		queries: queries,
 		db:      db,
+		upload:  upload,
 	}
 }
 
@@ -105,6 +109,33 @@ func (s *UserService) SetStorageLimit(ctx context.Context, userID int64, limit *
 		return nil, err
 	}
 	return user, nil
+}
+
+// GetStorage reads the disk and adds up the storage limits, so an admin sees when the limits allow more than the disk
+// has free.
+func (s *UserService) GetStorage(ctx context.Context) (*Storage, error) {
+	total, free, err := utils.DiskSpace(s.upload.Dir)
+	if err != nil {
+		return nil, err
+	}
+	limited, err := s.queries.ListLimitedUsers(ctx)
+	if err != nil {
+		return nil, err
+	}
+	users := make([]*User, len(limited))
+	for i, dbUser := range limited {
+		users[i] = toUserModel(dbUser)
+	}
+	if err := s.addUsedBytes(ctx, users); err != nil {
+		return nil, err
+	}
+
+	storage := &Storage{DiskTotalBytes: total, DiskFreeBytes: free}
+	for _, u := range users {
+		storage.LimitBytes += *u.StorageLimitBytes
+		storage.LimitLeftBytes += max(*u.StorageLimitBytes-u.UsedBytes, 0)
+	}
+	return storage, nil
 }
 
 // addUsedBytes fills in what each user takes. A user without files takes 0.

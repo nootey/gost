@@ -180,6 +180,49 @@ func (s *UserServiceTestSuite) TestSetStorageLimit_UnknownDeletedOrRootUser() {
 	s.Zero(limited)
 }
 
+// The totals count only users with a limit who are not deleted, and their used bytes count like in the users list. A
+// user over their limit adds nothing to what is left. The disk numbers come from the upload dir.
+func (s *UserServiceTestSuite) TestGetStorage() {
+	ctx := context.Background()
+	partly := s.seedUser("partly@example.com", "Partly")
+	over := s.seedUser("over@example.com", "Over")
+	unlimited := s.seedUser("unlimited@example.com", "Unlimited")
+	deleted := s.seedUser("deleted@example.com", "Deleted")
+	s.seedFile(partly.ID, 30)
+	purged := s.seedFile(partly.ID, 50)
+	s.seedFile(over.ID, 300)
+	s.seedFile(unlimited.ID, 5000)
+	_, err := s.TC.DB.ExecContext(ctx, `UPDATE files SET trashed_at = NOW(), trash_root_id = id, purge_requested_at = NOW()
+		WHERE id = $1`, purged)
+	s.Require().NoError(err)
+	_, err = s.TC.DB.ExecContext(ctx, `UPDATE users SET storage_limit_bytes = CASE id
+		WHEN $1::bigint THEN 100 WHEN $2::bigint THEN 200 WHEN $3::bigint THEN 400 END,
+		deleted_at = CASE WHEN id = $3::bigint THEN NOW() END
+		WHERE id IN ($1, $2, $3)`, partly.ID, over.ID, deleted.ID)
+	s.Require().NoError(err)
+
+	got, err := s.TC.Services.UserService.GetStorage(ctx)
+
+	s.Require().NoError(err)
+	s.Equal(int64(300), got.LimitBytes)
+	s.Equal(int64(70), got.LimitLeftBytes)
+	s.Positive(got.DiskTotalBytes)
+	s.Positive(got.DiskFreeBytes)
+	s.LessOrEqual(got.DiskFreeBytes, got.DiskTotalBytes)
+}
+
+// With no limits set, both sums are 0.
+func (s *UserServiceTestSuite) TestGetStorage_NoLimits() {
+	u := s.seedUser("test1@example.com", "Test User 1")
+	s.seedFile(u.ID, 42)
+
+	got, err := s.TC.Services.UserService.GetStorage(context.Background())
+
+	s.Require().NoError(err)
+	s.Zero(got.LimitBytes)
+	s.Zero(got.LimitLeftBytes)
+}
+
 // A user who never saved settings gets the defaults: the lists as they were before settings existed.
 func (s *UserServiceTestSuite) TestGetSettings_Defaults() {
 	u := s.seedUser("test1@example.com", "Test User 1")

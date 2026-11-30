@@ -119,7 +119,7 @@ func (s *ServiceIntegrationSuite) SetupSuite() {
 	s.Require().NoError(err, "failed to create job client")
 
 	// Initialize services
-	userService := user.NewUserService(queries, db)
+	userService := user.NewUserService(queries, db, cfg.Upload)
 	authService := auth.NewAuthService(queries, tokenStore, captureMailer, cfg)
 	fileService := file.NewFileService(queries, db, jobClient, cfg.Upload, cfg.Download, logger)
 	s.Require().NoError(jobs.RegisterWorkers(jobWorkers, fileService), "failed to register job workers")

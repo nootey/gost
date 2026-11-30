@@ -142,6 +142,46 @@ func (q *Queries) GetUserSettings(ctx context.Context, userID int64) (UserSettin
 	return i, err
 }
 
+const listLimitedUsers = `-- name: ListLimitedUsers :many
+SELECT id, email, password, display_name, email_confirmed, role_id, created_at, updated_at, deleted_at, storage_limit_bytes FROM users
+WHERE deleted_at IS NULL AND storage_limit_bytes IS NOT NULL
+`
+
+// The users with a storage limit who are not deleted. Root never has one: SetStorageLimit leaves it out.
+func (q *Queries) ListLimitedUsers(ctx context.Context) ([]User, error) {
+	rows, err := q.db.QueryContext(ctx, listLimitedUsers)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []User
+	for rows.Next() {
+		var i User
+		if err := rows.Scan(
+			&i.ID,
+			&i.Email,
+			&i.Password,
+			&i.DisplayName,
+			&i.EmailConfirmed,
+			&i.RoleID,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.DeletedAt,
+			&i.StorageLimitBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const saveUserSettings = `-- name: SaveUserSettings :one
 INSERT INTO user_settings (user_id, sort_favorites_first, sort_folders_first, show_hidden, show_extensions, use_24_hour_clock)
 VALUES ($1, $2, $3, $4, $5, $6)

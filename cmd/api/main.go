@@ -127,7 +127,7 @@ func main() {
 	}
 
 	// Initialize services
-	userService := user.NewUserService(queries, db)
+	userService := user.NewUserService(queries, db, cfg.Upload)
 	authService := auth.NewAuthService(queries, tokenStore, mail, cfg)
 	fileService := file.NewFileService(queries, db, jobClient, cfg.Upload, cfg.Download, logger.Named("files"))
 	// Add more services as needed

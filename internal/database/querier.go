@@ -92,6 +92,8 @@ type Querier interface {
 	// The user's largest live files, from all folders. Folders, empty files and hidden files stay out. Like the recents,
 	// the hidden check looks at the file only.
 	ListLargestFiles(ctx context.Context, arg ListLargestFilesParams) ([]File, error)
+	// The users with a storage limit who are not deleted. Root never has one: SetStorageLimit leaves it out.
+	ListLimitedUsers(ctx context.Context) ([]User, error)
 	// The live items in ids, without locks. A zip request checks them, and the zip job reads them again when it starts.
 	ListLiveItems(ctx context.Context, arg ListLiveItemsParams) ([]File, error)
 	ListNamesByParentAndPrefix(ctx context.Context, arg ListNamesByParentAndPrefixParams) ([]string, error)
