@@ -22,6 +22,8 @@ const BAR_CLASSES: Record<`${boolean}`, string> = {
     false: "",
 };
 
+const emit = defineEmits<{ saved: [user: User] }>();
+
 const userStore = useUserStore();
 const toastStore = useToastStore();
 
@@ -65,6 +67,7 @@ function editLimit(user: User): void {
 
 function onSaved(saved: User): void {
     items.value = items.value.map((item) => (item.id === saved.id ? saved : item));
+    emit("saved", saved);
 }
 
 // The share of the limit the user takes. It can pass 100% when an admin sets a limit below what the user has.

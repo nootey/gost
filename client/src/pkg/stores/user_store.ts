@@ -1,7 +1,7 @@
 import { defineStore } from "pinia";
 import apiClient from "../api/api_client.ts";
 import type { Page } from "../api/api_models.ts";
-import type { StorageLimitResponse, User, UserQuery } from "../../domains/user/models.ts";
+import type { Storage, StorageLimitResponse, User, UserQuery } from "../../domains/user/models.ts";
 
 // The users page of an admin. The server answers 403 to a user without the manage_users permission.
 export const useUserStore = defineStore("user", {
@@ -11,6 +11,11 @@ export const useUserStore = defineStore("user", {
     actions: {
         async listUsers(query: UserQuery): Promise<Page<User>> {
             const response = await apiClient.get<Page<User>>(this.apiPrefix, { params: { ...query } });
+            return response.data;
+        },
+
+        async getStorage(): Promise<Storage> {
+            const response = await apiClient.get<Storage>(`${this.apiPrefix}/storage`);
             return response.data;
         },
 

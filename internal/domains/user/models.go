@@ -63,6 +63,19 @@ type StorageLimitResponse struct {
 	User *User `json:"user"`
 }
 
+// Storage is the disk that holds the upload dir and what the storage limits allow on it. A limit caps a user and holds
+// no space back, so the limits can add up to more than the disk holds.
+type Storage struct {
+	DiskTotalBytes int64 `json:"disk_total_bytes"`
+	// DiskFreeBytes counts only the space a normal user can take, like the dashboard.
+	DiskFreeBytes int64 `json:"disk_free_bytes"`
+	// LimitBytes adds up the limits of the users who have one.
+	LimitBytes int64 `json:"limit_bytes"`
+	// LimitLeftBytes is what those users can still add before they reach their limits. When it is more than the free
+	// space, the disk can fill up before they reach them.
+	LimitLeftBytes int64 `json:"limit_left_bytes"`
+}
+
 type sortField string
 
 const sortByDate sortField = "date"

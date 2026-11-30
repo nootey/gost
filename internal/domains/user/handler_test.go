@@ -310,3 +310,27 @@ func (suite *UserHandlerTestSuite) TestSetStorageLimit_ServiceError() {
 	suite.Equal(http.StatusNotFound, w.Code)
 	suite.Equal("user not found", suite.errorMessage(w))
 }
+
+func (suite *UserHandlerTestSuite) TestGetStorage_Success() {
+	storage := &user.Storage{DiskTotalBytes: 1000, DiskFreeBytes: 400, LimitBytes: 1200, LimitLeftBytes: 610}
+	suite.mockService.EXPECT().GetStorage(mock.Anything).Return(storage, nil).Once()
+
+	req := httptest.NewRequest(http.MethodGet, "/users/storage", nil)
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.JSONEq(`{"disk_total_bytes":1000,"disk_free_bytes":400,"limit_bytes":1200,"limit_left_bytes":610}`, w.Body.String())
+}
+
+// The users routes are an admin view, so the real error goes out.
+func (suite *UserHandlerTestSuite) TestGetStorage_InternalErrorUnfiltered() {
+	suite.mockService.EXPECT().GetStorage(mock.Anything).Return(nil, assert.AnError).Once()
+
+	req := httptest.NewRequest(http.MethodGet, "/users/storage", nil)
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+
+	suite.Equal(http.StatusInternalServerError, w.Code)
+	suite.Equal(assert.AnError.Error(), suite.errorMessage(w))
+}

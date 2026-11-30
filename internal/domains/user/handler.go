@@ -31,6 +31,7 @@ func NewUserHandler(srv UserServiceInterface, resp *apperr.Responder) *UserHandl
 func (h *UserHandler) Routes() chi.Router {
 	r := chi.NewRouter()
 	r.Get("/", h.ListUsers)
+	r.Get("/storage", h.GetStorage)
 	r.Put("/{id}/storage-limit", h.SetStorageLimit)
 	return r
 }
@@ -39,6 +40,16 @@ func (h *UserHandler) ListUsers(w http.ResponseWriter, r *http.Request) {
 	pageSize, _ := strconv.Atoi(r.URL.Query().Get("page_size"))
 
 	result, err := h.service.ListUsers(r.Context(), r.URL.Query().Get("cursor"), pageSize)
+	if err != nil {
+		h.resp.AdminError(w, r, err)
+		return
+	}
+
+	h.resp.JSON(w, http.StatusOK, result)
+}
+
+func (h *UserHandler) GetStorage(w http.ResponseWriter, r *http.Request) {
+	result, err := h.service.GetStorage(r.Context())
 	if err != nil {
 		h.resp.AdminError(w, r, err)
 		return

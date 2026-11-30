@@ -116,6 +116,68 @@ func (_c *MockUserServiceInterface_GetSettings_Call) RunAndReturn(run func(ctx c
 	return _c
 }
 
+// GetStorage provides a mock function for the type MockUserServiceInterface
+func (_mock *MockUserServiceInterface) GetStorage(ctx context.Context) (*user.Storage, error) {
+	ret := _mock.Called(ctx)
+
+	if len(ret) == 0 {
+		panic("no return value specified for GetStorage")
+	}
+
+	var r0 *user.Storage
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context) (*user.Storage, error)); ok {
+		return returnFunc(ctx)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context) *user.Storage); ok {
+		r0 = returnFunc(ctx)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*user.Storage)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context) error); ok {
+		r1 = returnFunc(ctx)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockUserServiceInterface_GetStorage_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'GetStorage'
+type MockUserServiceInterface_GetStorage_Call struct {
+	*mock.Call
+}
+
+// GetStorage is a helper method to define mock.On call
+//   - ctx context.Context
+func (_e *MockUserServiceInterface_Expecter) GetStorage(ctx any) *MockUserServiceInterface_GetStorage_Call {
+	return &MockUserServiceInterface_GetStorage_Call{Call: _e.mock.On("GetStorage", ctx)}
+}
+
+func (_c *MockUserServiceInterface_GetStorage_Call) Run(run func(ctx context.Context)) *MockUserServiceInterface_GetStorage_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		run(
+			arg0,
+		)
+	})
+	return _c
+}
+
+func (_c *MockUserServiceInterface_GetStorage_Call) Return(storage *user.Storage, err error) *MockUserServiceInterface_GetStorage_Call {
+	_c.Call.Return(storage, err)
+	return _c
+}
+
+func (_c *MockUserServiceInterface_GetStorage_Call) RunAndReturn(run func(ctx context.Context) (*user.Storage, error)) *MockUserServiceInterface_GetStorage_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ListUsers provides a mock function for the type MockUserServiceInterface
 func (_mock *MockUserServiceInterface) ListUsers(ctx context.Context, cursor string, pageSize int) (*utils.Page[*user.User], error) {
 	ret := _mock.Called(ctx, cursor, pageSize)
