@@ -252,7 +252,10 @@ func (s *FileService) CheckUpload(ctx context.Context, userID, parentID int64, n
 	if size < 1 {
 		return errEmptyFile
 	}
-	return s.checkFolder(ctx, s.queries, userID, parentID)
+	if err := s.checkFolder(ctx, s.queries, userID, parentID); err != nil {
+		return err
+	}
+	return s.checkSpace(ctx, s.queries, userID, size)
 }
 
 // FinishUpload adds a finished chunked upload as a file. Its bytes at path move into the store, so path must be in
@@ -268,6 +271,10 @@ func (s *FileService) FinishUpload(ctx context.Context, userID, parentID int64, 
 	}
 	contentType, err := utils.SniffStoredFile(s.cfg.Dir, key)
 	if err != nil {
+		_ = utils.RemoveStoredFile(s.cfg.Dir, key)
+		return nil, err
+	}
+	if err := s.checkSpace(ctx, s.queries, userID, size); err != nil {
 		_ = utils.RemoveStoredFile(s.cfg.Dir, key)
 		return nil, err
 	}
@@ -691,6 +698,11 @@ func (s *FileService) GetDashboard(ctx context.Context, userID int64) (*Dashboar
 		return nil, err
 	}
 
+	owner, err := s.queries.GetUserByID(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
 	totals, err := s.queries.GetItemTotals(ctx, userID)
 	if err != nil {
 		return nil, err
@@ -737,13 +749,17 @@ func (s *FileService) GetDashboard(ctx context.Context, userID int64) (*Dashboar
 		return nil, err
 	}
 
-	return &Dashboard{
+	dashboard := &Dashboard{
 		Disk:    Disk{TotalBytes: total, FreeBytes: free},
 		Files:   ItemTotals{Folders: totals.Folders, Files: totals.Files, SizeBytes: totals.SizeBytes},
 		Trash:   ItemTotals{Folders: totals.TrashFolders, Files: totals.TrashFiles, SizeBytes: totals.TrashSizeBytes},
 		Kinds:   kinds,
 		Largest: largest,
-	}, nil
+	}
+	if owner.StorageLimitBytes.Valid {
+		dashboard.StorageLimitBytes = &owner.StorageLimitBytes.Int64
+	}
+	return dashboard, nil
 }
 
 // OpenFile opens one live file of the user for a download. A folder downloads as a zip, and a file that still copies
@@ -995,7 +1011,15 @@ func (s *FileService) Move(ctx context.Context, userID, parentID int64, ids []in
 func (s *FileService) Copy(ctx context.Context, userID, parentID int64, ids []int64) error {
 	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
 
-	err := utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
+	size, err := s.queries.SumTreeBytes(ctx, database.SumTreeBytesParams{UserID: userID, Ids: ids})
+	if err != nil {
+		return err
+	}
+	if err := s.checkSpace(ctx, s.queries, userID, size); err != nil {
+		return err
+	}
+
+	err = utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
 		q := s.queries.WithTx(tx)
 		if err := q.LockUserTree(ctx, userID); err != nil {
 			return err
@@ -2162,6 +2186,37 @@ func (s *FileService) checkFolder(ctx context.Context, q *database.Queries, user
 		return errFolderNotFound
 	}
 	return nil
+}
+
+// checkSpace fails when size more bytes would take the user past their storage limit. Adding nothing always passes,
+// and a user without a limit passes without the sum.
+func (s *FileService) checkSpace(ctx context.Context, q *database.Queries, userID, size int64) error {
+	if size == 0 {
+		return nil
+	}
+	owner, err := q.GetUserByID(ctx, userID)
+	if err != nil {
+		return err
+	}
+	if !owner.StorageLimitBytes.Valid {
+		return nil
+	}
+
+	rows, err := q.ListUsedBytes(ctx, []int64{userID})
+	if err != nil {
+		return err
+	}
+	var used int64
+	for _, row := range rows {
+		used = row.UsedBytes
+	}
+
+	limit := owner.StorageLimitBytes.Int64
+	if used+size <= limit {
+		return nil
+	}
+	return apperr.New(apperr.KindTooLarge, fmt.Sprintf("not enough storage space: this needs %s, and %s of your %s limit is left",
+		utils.FormatSize(size), utils.FormatSize(max(limit-used, 0)), utils.FormatSize(limit)))
 }
 
 func (s *FileService) insertWithFreeName(

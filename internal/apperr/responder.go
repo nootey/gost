@@ -41,12 +41,26 @@ func (rp *Responder) Success(w http.ResponseWriter, status int, message string) 
 func (rp *Responder) Error(w http.ResponseWriter, r *http.Request, err error) {
 	status, message := Resolve(err)
 	if status >= http.StatusInternalServerError {
-		rp.logger.Error("request failed",
-			zap.String("method", r.Method),
-			zap.String("path", r.URL.Path),
-			zap.String("request_id", middleware.GetReqID(r.Context())),
-			zap.Error(err),
-		)
+		rp.logFailure(r, err)
 	}
 	rp.JSON(w, status, ErrorResponse{Title: "Error", Message: message})
+}
+
+// AdminError answers like Error, but an internal error keeps its real message: admin views get unfiltered errors.
+func (rp *Responder) AdminError(w http.ResponseWriter, r *http.Request, err error) {
+	status, message := Resolve(err)
+	if status >= http.StatusInternalServerError {
+		rp.logFailure(r, err)
+		message = err.Error()
+	}
+	rp.JSON(w, status, ErrorResponse{Title: "Error", Message: message})
+}
+
+func (rp *Responder) logFailure(r *http.Request, err error) {
+	rp.logger.Error("request failed",
+		zap.String("method", r.Method),
+		zap.String("path", r.URL.Path),
+		zap.String("request_id", middleware.GetReqID(r.Context())),
+		zap.Error(err),
+	)
 }

@@ -32,7 +32,8 @@ type SignupResponse struct {
 }
 
 type MeResponse struct {
-	ID          int64  `json:"id"`
-	Email       string `json:"email"`
-	DisplayName string `json:"display_name"`
+	ID          int64    `json:"id"`
+	Email       string   `json:"email"`
+	DisplayName string   `json:"display_name"`
+	Permissions []string `json:"permissions"`
 }

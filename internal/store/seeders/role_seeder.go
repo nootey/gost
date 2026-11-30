@@ -9,19 +9,14 @@ import (
 	"go.uber.org/zap"
 )
 
+// defaultPermissions follow Wealth Warden. root_access passes every check. Owners reach their own files without a
+// permission, so only the admin features have one.
 var defaultPermissions = []struct {
 	name        string
 	description string
 }{
-	{"system:superadmin", "Bypass all permission checks (root access)"},
-	{"users:read", "Read user data"},
-	{"users:write", "Create and update users"},
-	{"users:delete", "Delete users"},
-	// These are intentionally generic examples - customize for your domain
-	{"data:read", "Read data"},
-	{"data:write", "Create and update data"},
-	{"data:delete", "Delete data"},
-	{"admin:access", "Access admin panel"},
+	{"root_access", "Root level access"},
+	{"manage_users", "Manage users and their storage limits"},
 }
 
 var defaultRoles = []struct {
@@ -35,26 +30,22 @@ var defaultRoles = []struct {
 		isDefault:   false,
 		description: "Super administrator with unrestricted access",
 		permissions: []string{
-			"system:superadmin",
+			"root_access",
 		},
 	},
 	{
 		name:        "admin",
 		isDefault:   false,
-		description: "Administrator with full access",
+		description: "Administrator who manages users",
 		permissions: []string{
-			"users:read", "users:write", "users:delete",
-			"data:read", "data:write", "data:delete",
-			"admin:access",
+			"manage_users",
 		},
 	},
 	{
 		name:        "user",
 		isDefault:   true,
 		description: "Regular user",
-		permissions: []string{
-			"data:read", "data:write",
-		},
+		permissions: []string{},
 	},
 }
 

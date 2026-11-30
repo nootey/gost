@@ -175,15 +175,16 @@ type RolePermission struct {
 }
 
 type User struct {
-	ID             int64        `json:"id"`
-	Email          string       `json:"email"`
-	Password       string       `json:"password"`
-	DisplayName    string       `json:"display_name"`
-	EmailConfirmed sql.NullTime `json:"email_confirmed"`
-	RoleID         int64        `json:"role_id"`
-	CreatedAt      time.Time    `json:"created_at"`
-	UpdatedAt      time.Time    `json:"updated_at"`
-	DeletedAt      sql.NullTime `json:"deleted_at"`
+	ID                int64         `json:"id"`
+	Email             string        `json:"email"`
+	Password          string        `json:"password"`
+	DisplayName       string        `json:"display_name"`
+	EmailConfirmed    sql.NullTime  `json:"email_confirmed"`
+	RoleID            int64         `json:"role_id"`
+	CreatedAt         time.Time     `json:"created_at"`
+	UpdatedAt         time.Time     `json:"updated_at"`
+	DeletedAt         sql.NullTime  `json:"deleted_at"`
+	StorageLimitBytes sql.NullInt64 `json:"storage_limit_bytes"`
 }
 
 type UserSetting struct {

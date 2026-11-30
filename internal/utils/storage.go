@@ -221,6 +221,26 @@ func DiskSpace(dir string) (total, free int64, err error) {
 	return total, free, nil
 }
 
+// sizeUnits are the units FormatSize steps through, 1024 apart, like the client's formatBytes.
+var sizeUnits = []string{"KB", "MB", "GB", "TB"}
+
+// FormatSize writes a byte count the way the client shows it, such as 512 B, 3.5 GB or 120 GB.
+func FormatSize(size int64) string {
+	if size < 1024 {
+		return fmt.Sprintf("%d B", size)
+	}
+	value := float64(size) / 1024
+	unit := 0
+	for value >= 1024 && unit < len(sizeUnits)-1 {
+		value /= 1024
+		unit++
+	}
+	if value < 10 {
+		return fmt.Sprintf("%.1f %s", value, sizeUnits[unit])
+	}
+	return fmt.Sprintf("%.0f %s", value, sizeUnits[unit])
+}
+
 // RemoveStoredFile removes the bytes under key. A missing file counts as removed, so a job that runs again can call it twice.
 func RemoveStoredFile(dir, key string) error {
 	root, err := os.OpenRoot(dir)

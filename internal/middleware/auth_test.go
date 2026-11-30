@@ -1,8 +1,10 @@
 package middleware_test
 
 import (
+	"context"
 	"encoding/json"
 	"gost/config"
+	"gost/internal/apperr"
 	"gost/internal/middleware"
 	"gost/internal/sessions"
 	"net/http"
@@ -12,6 +14,7 @@ import (
 
 	"github.com/alicebob/miniredis/v2"
 	"github.com/redis/go-redis/v9"
+	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/zap"
 )
@@ -184,4 +187,57 @@ func (suite *AuthMiddlewareTestSuite) TestClearSessionCookie() {
 	suite.Empty(c.Value)
 	suite.Equal(-1, c.MaxAge)
 	suite.True(c.HttpOnly)
+}
+
+// permissionStore answers ListUserPermissions from perms, or fails with err.
+type permissionStore struct {
+	perms map[int64][]string
+	err   error
+}
+
+func (s permissionStore) ListUserPermissions(_ context.Context, userID int64) ([]string, error) {
+	return s.perms[userID], s.err
+}
+
+// guarded runs one request through RequireAll as userID, or without a user when userID is 0.
+func guarded(store permissionStore, userID int64, required ...string) *httptest.ResponseRecorder {
+	m := middleware.NewRBACMiddleware(store, apperr.NewResponder(zap.NewNop()))
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusOK) })
+
+	req := httptest.NewRequest(http.MethodGet, "/", nil)
+	if userID != 0 {
+		req = req.WithContext(middleware.WithUserID(req.Context(), userID))
+	}
+	rec := httptest.NewRecorder()
+	m.RequireAll(required...)(next).ServeHTTP(rec, req)
+	return rec
+}
+
+func TestRequireAll(t *testing.T) {
+	store := permissionStore{perms: map[int64][]string{
+		1: {middleware.RootPermission},
+		2: {middleware.ManageUsersPermission},
+	}}
+
+	cases := []struct {
+		label    string
+		userID   int64
+		required []string
+		status   int
+	}{
+		{"root passes every check", 1, []string{middleware.ManageUsersPermission, "other"}, http.StatusOK},
+		{"has the permission", 2, []string{middleware.ManageUsersPermission}, http.StatusOK},
+		{"misses one of two", 2, []string{middleware.ManageUsersPermission, "other"}, http.StatusForbidden},
+		{"has no permissions", 3, []string{middleware.ManageUsersPermission}, http.StatusForbidden},
+		{"no user", 0, []string{middleware.ManageUsersPermission}, http.StatusUnauthorized},
+	}
+	for _, tc := range cases {
+		assert.Equal(t, tc.status, guarded(store, tc.userID, tc.required...).Code, tc.label)
+	}
+}
+
+func TestRequireAll_StoreError(t *testing.T) {
+	rec := guarded(permissionStore{err: assert.AnError}, 1, middleware.ManageUsersPermission)
+
+	assert.Equal(t, http.StatusInternalServerError, rec.Code)
 }

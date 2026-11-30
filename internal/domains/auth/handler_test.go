@@ -6,6 +6,7 @@ import (
 	"gost/internal/apperr"
 	"gost/internal/domains/auth"
 	"gost/internal/domains/user"
+	"gost/internal/middleware"
 	"gost/mocks"
 	"net/http"
 	"net/http/httptest"
@@ -129,7 +130,7 @@ func (suite *AuthHandlerTestSuite) TestLogin_EmailNotConfirmed() {
 func (suite *AuthHandlerTestSuite) TestLogin_Success() {
 	suite.mockService.EXPECT().
 		ValidateCredentials(mock.Anything, "jane@example.com", "supersecret").
-		Return(&user.User{ID: 7, Email: "jane@example.com", DisplayName: "Jane"}, nil).
+		Return(&user.User{ID: 7, Email: "jane@example.com", DisplayName: "Jane", Permissions: []string{"manage_users"}}, nil).
 		Once()
 	suite.mockMiddleware.EXPECT().
 		CreateLoginSession(mock.Anything, int64(7), false).
@@ -146,6 +147,7 @@ func (suite *AuthHandlerTestSuite) TestLogin_Success() {
 	})
 
 	suite.Equal(http.StatusOK, w.Code)
+	suite.JSONEq(`{"id":7,"email":"jane@example.com","display_name":"Jane","permissions":["manage_users"]}`, w.Body.String())
 }
 
 func (suite *AuthHandlerTestSuite) TestConfirmEmail_Success() {
@@ -226,4 +228,19 @@ func (suite *AuthHandlerTestSuite) TestResetPassword_InvalidToken() {
 	})
 
 	suite.Equal(http.StatusBadRequest, w.Code)
+}
+
+func (suite *AuthHandlerTestSuite) TestGetMe() {
+	suite.mockService.EXPECT().
+		GetUserByID(mock.Anything, int64(7)).
+		Return(&user.User{ID: 7, Email: "jane@example.com", DisplayName: "Jane", Permissions: []string{"manage_users"}}, nil).
+		Once()
+
+	req := httptest.NewRequest(http.MethodGet, "/auth/me", nil)
+	req = req.WithContext(middleware.WithUserID(req.Context(), 7))
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.JSONEq(`{"id":7,"email":"jane@example.com","display_name":"Jane","permissions":["manage_users"]}`, w.Body.String())
 }

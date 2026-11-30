@@ -4,6 +4,7 @@ package user_test
 
 import (
 	"context"
+	"database/sql"
 	"encoding/base64"
 	"fmt"
 	"gost/internal/apperr"
@@ -24,11 +25,13 @@ func TestIntegrationUserServiceTestSuite(t *testing.T) {
 	suite.Run(t, new(UserServiceTestSuite))
 }
 
+// A deleted user and a root user stay out. An admin who manages users is in.
 func (s *UserServiceTestSuite) TestListUsers() {
 	svc := s.TC.Services.UserService
 
 	s.seedUser("test1@example.com", "Test User 1")
-	s.seedUser("test2@example.com", "Test User 2")
+	s.seedUserWithRole("test2@example.com", "Test User 2", "admin")
+	s.seedUserWithRole("root@example.com", "Root", "super-admin")
 	deleted := s.seedUser("test3@example.com", "Test User 3")
 	_, err := s.TC.DB.ExecContext(context.Background(), `UPDATE users SET deleted_at = NOW() WHERE id = $1`, deleted.ID)
 	s.Require().NoError(err)
@@ -89,6 +92,10 @@ func (s *UserServiceTestSuite) TestListUsers_BadCursor() {
 func (s *UserServiceTestSuite) TestListUsers_ReturnsEveryField() {
 	created := s.seedUser("test1@example.com", "Test User 1")
 	s.Require().NoError(s.TC.Queries.ConfirmUserEmail(context.Background(), created.ID))
+	limit := int64(1000)
+	_, err := s.TC.Services.UserService.SetStorageLimit(context.Background(), created.ID, &limit)
+	s.Require().NoError(err)
+	s.seedFile(created.ID, 42)
 	dbUser, err := s.TC.Queries.GetUserByID(context.Background(), created.ID)
 	s.Require().NoError(err)
 	s.Require().True(dbUser.EmailConfirmed.Valid)
@@ -97,14 +104,80 @@ func (s *UserServiceTestSuite) TestListUsers_ReturnsEveryField() {
 
 	s.Require().NoError(err)
 	s.Equal([]*user.User{{
-		ID:             dbUser.ID,
-		Email:          dbUser.Email,
-		DisplayName:    dbUser.DisplayName,
-		EmailConfirmed: &dbUser.EmailConfirmed.Time,
-		RoleID:         dbUser.RoleID,
-		CreatedAt:      dbUser.CreatedAt,
-		UpdatedAt:      dbUser.UpdatedAt,
+		ID:                dbUser.ID,
+		Email:             dbUser.Email,
+		DisplayName:       dbUser.DisplayName,
+		EmailConfirmed:    &dbUser.EmailConfirmed.Time,
+		RoleID:            dbUser.RoleID,
+		StorageLimitBytes: &limit,
+		UsedBytes:         42,
+		CreatedAt:         dbUser.CreatedAt,
+		UpdatedAt:         dbUser.UpdatedAt,
 	}}, result.Data)
+}
+
+// A user takes their live files and their trash. A trash group marked for a permanent delete is gone already, and a
+// user without files takes 0.
+func (s *UserServiceTestSuite) TestListUsers_UsedBytes() {
+	ctx := context.Background()
+	alice := s.seedUser("alice@example.com", "Alice")
+	bob := s.seedUser("bob@example.com", "Bob")
+	s.seedFile(alice.ID, 5)
+	trashed := s.seedFile(alice.ID, 3)
+	purged := s.seedFile(alice.ID, 7)
+	_, err := s.TC.DB.ExecContext(ctx, `UPDATE files SET trashed_at = NOW(), trash_root_id = id WHERE id IN ($1, $2)`, trashed, purged)
+	s.Require().NoError(err)
+	_, err = s.TC.DB.ExecContext(ctx, `UPDATE files SET purge_requested_at = NOW() WHERE id = $1`, purged)
+	s.Require().NoError(err)
+
+	result, err := s.TC.Services.UserService.ListUsers(ctx, "", 10)
+
+	s.Require().NoError(err)
+	used := map[string]int64{}
+	for _, u := range result.Data {
+		used[u.Email] = u.UsedBytes
+	}
+	s.Equal(map[string]int64{alice.Email: 8, bob.Email: 0}, used)
+}
+
+// A limit can be set, changed and removed. The answer carries the user's used bytes.
+func (s *UserServiceTestSuite) TestSetStorageLimit() {
+	svc := s.TC.Services.UserService
+	ctx := context.Background()
+	u := s.seedUser("test1@example.com", "Test User 1")
+	s.seedFile(u.ID, 42)
+
+	for _, limit := range []*int64{new(int64(1000)), new(int64(2000)), nil} {
+		got, err := svc.SetStorageLimit(ctx, u.ID, limit)
+		s.Require().NoError(err)
+		s.Equal(limit, got.StorageLimitBytes)
+		s.Equal(int64(42), got.UsedBytes)
+
+		dbUser, err := s.TC.Queries.GetUserByID(ctx, u.ID)
+		s.Require().NoError(err)
+		s.Equal(limit != nil, dbUser.StorageLimitBytes.Valid)
+	}
+}
+
+// An unknown, deleted or root user is not found, and keeps no limit.
+func (s *UserServiceTestSuite) TestSetStorageLimit_UnknownDeletedOrRootUser() {
+	ctx := context.Background()
+	deleted := s.seedUser("test1@example.com", "Test User 1")
+	_, err := s.TC.DB.ExecContext(ctx, `UPDATE users SET deleted_at = NOW() WHERE id = $1`, deleted.ID)
+	s.Require().NoError(err)
+	root := s.seedUserWithRole("root@example.com", "Root", "super-admin")
+
+	for _, id := range []int64{deleted.ID, root.ID, root.ID + 100} {
+		_, err := s.TC.Services.UserService.SetStorageLimit(ctx, id, new(int64(1000)))
+
+		status, msg := apperr.Resolve(err)
+		s.Equal(http.StatusNotFound, status, id)
+		s.Equal("user not found", msg, id)
+	}
+
+	var limited int
+	s.Require().NoError(s.TC.DB.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE storage_limit_bytes IS NOT NULL`).Scan(&limited))
+	s.Zero(limited)
 }
 
 // A user who never saved settings gets the defaults: the lists as they were before settings existed.
@@ -152,7 +225,11 @@ func (s *UserServiceTestSuite) TestSaveSettings() {
 }
 
 func (s *UserServiceTestSuite) seedUser(email, displayName string) database.User {
-	role, err := s.TC.Queries.GetRoleByName(context.Background(), "user")
+	return s.seedUserWithRole(email, displayName, "user")
+}
+
+func (s *UserServiceTestSuite) seedUserWithRole(email, displayName, roleName string) database.User {
+	role, err := s.TC.Queries.GetRoleByName(context.Background(), roleName)
 	s.Require().NoError(err)
 
 	u, err := s.TC.Queries.CreateUser(context.Background(), database.CreateUserParams{
@@ -163,6 +240,19 @@ func (s *UserServiceTestSuite) seedUser(email, displayName string) database.User
 	})
 	s.Require().NoError(err)
 	return u
+}
+
+// seedFile adds a file row of size bytes. The tests here read only its size.
+func (s *UserServiceTestSuite) seedFile(userID, size int64) int64 {
+	f, err := s.TC.Queries.CreateFile(context.Background(), database.CreateFileParams{
+		UserID:      userID,
+		Name:        fmt.Sprintf("file-%d.bin", size),
+		StorageKey:  sql.NullString{String: fmt.Sprintf("%d-%d", userID, size), Valid: true},
+		ContentType: "application/octet-stream",
+		SizeBytes:   size,
+	})
+	s.Require().NoError(err)
+	return f.ID
 }
 
 func (s *UserServiceTestSuite) walkPages(pageSize int) [][]string {

@@ -117,10 +117,11 @@ func (suite *UserHandlerTestSuite) TestListUsers_ServiceError() {
 
 	suite.Equal(http.StatusInternalServerError, w.Code)
 
+	// The users page is an admin view, so it gets the real error.
 	var response apperr.ErrorResponse
 	err := json.Unmarshal(w.Body.Bytes(), &response)
 	suite.Require().NoError(err)
-	suite.Equal("something went wrong", response.Message)
+	suite.Equal(assert.AnError.Error(), response.Message)
 }
 
 // Test default pagination values
@@ -221,4 +222,91 @@ func (suite *UserHandlerTestSuite) TestSettings_Unauthenticated() {
 
 		suite.Equal(http.StatusUnauthorized, w.Code, method)
 	}
+}
+
+func (suite *UserHandlerTestSuite) limitRequest(path, body string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPut, path, strings.NewReader(body))
+	req.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+	return w
+}
+
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_Set() {
+	limit := int64(5 << 30)
+	suite.mockService.EXPECT().
+		SetStorageLimit(mock.Anything, int64(3), &limit).
+		Return(&user.User{ID: 3, Email: "jane@example.com", StorageLimitBytes: &limit, UsedBytes: 42}, nil).
+		Once()
+
+	w := suite.limitRequest("/users/3/storage-limit", `{"storage_limit_bytes":5368709120}`)
+
+	suite.Equal(http.StatusOK, w.Code)
+	var resp user.StorageLimitResponse
+	suite.Require().NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+	suite.Equal("Storage limit set to 5.0 GB for jane@example.com.", resp.Message)
+	suite.Equal(&limit, resp.User.StorageLimitBytes)
+	suite.Equal(int64(42), resp.User.UsedBytes)
+}
+
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_Remove() {
+	suite.mockService.EXPECT().
+		SetStorageLimit(mock.Anything, int64(3), (*int64)(nil)).
+		Return(&user.User{ID: 3, Email: "jane@example.com"}, nil).
+		Once()
+
+	w := suite.limitRequest("/users/3/storage-limit", `{"storage_limit_bytes":null}`)
+
+	suite.Equal(http.StatusOK, w.Code)
+	var resp user.StorageLimitResponse
+	suite.Require().NoError(json.Unmarshal(w.Body.Bytes(), &resp))
+	suite.Equal("Storage limit removed for jane@example.com.", resp.Message)
+	suite.Nil(resp.User.StorageLimitBytes)
+}
+
+// The limit is required, so a missing one never removes a limit. It must be a whole number of at least 1.
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_InvalidBody() {
+	for _, body := range []string{
+		`not json`,
+		`{}`,
+		`{"storage_limit_bytes":0}`,
+		`{"storage_limit_bytes":-5}`,
+		`{"storage_limit_bytes":1.5}`,
+		`{"storage_limit_bytes":"1000"}`,
+	} {
+		w := suite.limitRequest("/users/3/storage-limit", body)
+
+		suite.Equal(http.StatusBadRequest, w.Code, body)
+		suite.Equal("invalid storage limit", suite.errorMessage(w), body)
+	}
+}
+
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_InvalidID() {
+	w := suite.limitRequest("/users/abc/storage-limit", `{"storage_limit_bytes":null}`)
+
+	suite.Equal(http.StatusBadRequest, w.Code)
+}
+
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_InternalErrorUnfiltered() {
+	suite.mockService.EXPECT().
+		SetStorageLimit(mock.Anything, int64(3), mock.Anything).
+		Return(nil, assert.AnError).
+		Once()
+
+	w := suite.limitRequest("/users/3/storage-limit", `{"storage_limit_bytes":1000}`)
+
+	suite.Equal(http.StatusInternalServerError, w.Code)
+	suite.Equal(assert.AnError.Error(), suite.errorMessage(w))
+}
+
+func (suite *UserHandlerTestSuite) TestSetStorageLimit_ServiceError() {
+	suite.mockService.EXPECT().
+		SetStorageLimit(mock.Anything, int64(3), mock.Anything).
+		Return(nil, apperr.New(apperr.KindNotFound, "user not found")).
+		Once()
+
+	w := suite.limitRequest("/users/3/storage-limit", `{"storage_limit_bytes":1000}`)
+
+	suite.Equal(http.StatusNotFound, w.Code)
+	suite.Equal("user not found", suite.errorMessage(w))
 }

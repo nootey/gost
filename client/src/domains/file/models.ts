@@ -126,6 +126,8 @@ export interface LargestFile extends StoredFile {
 // there takes space too. The kinds and the files come largest first.
 export interface Dashboard {
     disk: { total_bytes: number; free_bytes: number };
+    // The most bytes the user's files and trash may take. Null means only the disk caps them.
+    storage_limit_bytes: number | null;
     files: ItemTotals;
     trash: ItemTotals;
     kinds: KindTotal[];

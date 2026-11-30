@@ -313,6 +313,23 @@ WITH RECURSIVE down AS (
 SELECT folder_id::bigint AS folder_id, SUM(size_bytes)::bigint AS size_bytes FROM down
 GROUP BY folder_id;
 
+-- name: SumTreeBytes :one
+-- The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
+-- row it has already seen, so a loop in the data ends the walk.
+WITH RECURSIVE down AS (
+    SELECT files.id, files.size_bytes
+    FROM files
+    WHERE files.user_id = sqlc.arg(user_id)
+      AND files.id = ANY(sqlc.arg(ids)::bigint[])
+      AND files.trashed_at IS NULL
+    UNION
+    SELECT f.id, f.size_bytes
+    FROM files f
+    JOIN down ON f.parent_id = down.id
+    WHERE f.trashed_at IS NULL
+)
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM down;
+
 -- name: ListTakenNames :many
 -- The names in names that a live item in the folder already has.
 SELECT name FROM files
@@ -496,6 +513,19 @@ WHERE f.user_id = sqlc.arg(user_id)
     WHERE r.id = f.trash_root_id
       AND r.purge_requested_at IS NOT NULL
   );
+
+-- name: ListUsedBytes :many
+-- The bytes each user in ids takes on disk: their live files and their trash. A trash group marked for a permanent
+-- delete is left out, like in GetItemTotals. A user without files has no row.
+SELECT f.user_id, SUM(f.size_bytes)::bigint AS used_bytes
+FROM files f
+WHERE f.user_id = ANY(sqlc.arg(ids)::bigint[])
+  AND NOT EXISTS (
+    SELECT 1 FROM files r
+    WHERE r.id = f.trash_root_id
+      AND r.purge_requested_at IS NOT NULL
+  )
+GROUP BY f.user_id;
 
 -- name: ListKindTotals :many
 -- Counts the user's live files and adds up their sizes by extension and sniffed type, so the service can sort them

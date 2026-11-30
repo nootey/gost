@@ -455,6 +455,63 @@ func (s *FileServiceTestSuite) TestFinishUpload_FolderGoneLeavesNothingBehind() 
 	s.NoFileExists(path)
 }
 
+// The limit counts the user's live files and trash. A trash group marked for a permanent delete and other users' files
+// do not count, and a user without a limit has no cap.
+func (s *FileServiceTestSuite) TestCheckUpload_StorageLimit() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	s.seedFileWith(alice, "film.mkv", "video/webm", 1<<30, 0)
+	trashed := s.seedFileWith(alice, "old.mkv", "video/webm", 512<<20, 0)
+	purged := s.seedFileWith(alice, "gone.mkv", "video/webm", 256<<20, 0)
+	s.seedFileWith(bob, "bob.mkv", "video/webm", 4<<30, 0)
+	s.Require().NoError(svc.Trash(context.Background(), alice, []int64{trashed, purged}))
+	s.Require().NoError(svc.Purge(context.Background(), alice, []int64{purged}))
+	s.setStorageLimit(alice, 2<<30)
+
+	s.Require().NoError(svc.CheckUpload(context.Background(), alice, 0, "fits.mkv", 512<<20))
+	err := svc.CheckUpload(context.Background(), alice, 0, "big.mkv", 600<<20)
+	status, msg := apperr.Resolve(err)
+	s.Equal(http.StatusRequestEntityTooLarge, status)
+	s.Equal("not enough storage space: this needs 600 MB, and 512 MB of your 2.0 GB limit is left", msg)
+
+	s.NoError(svc.CheckUpload(context.Background(), bob, 0, "big.mkv", 10<<30))
+}
+
+// A limit below what the user takes leaves nothing, and says so.
+func (s *FileServiceTestSuite) TestCheckUpload_OverLimit() {
+	userID := s.seedUser()
+	s.seedFileWith(userID, "film.mkv", "video/webm", 3<<30, 0)
+	s.setStorageLimit(userID, 2<<30)
+
+	err := s.TC.Services.FileService.CheckUpload(context.Background(), userID, 0, "a.txt", 1)
+
+	s.Equal("not enough storage space: this needs 1 B, and 0 B of your 2.0 GB limit is left", s.errorMessage(err))
+}
+
+// Uploads that started together all pass the first check, so the finish checks again. A file that does not fit
+// leaves nothing behind, and one that fills the limit to the byte goes in.
+func (s *FileServiceTestSuite) TestFinishUpload_StorageLimit() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	s.upload(userID, 0, "a.txt", "12345")
+	s.setStorageLimit(userID, 10)
+	path := s.writePartial("123456")
+	before := s.dirEntries()
+
+	_, err := svc.FinishUpload(context.Background(), userID, 0, "b.txt", path)
+
+	status, msg := apperr.Resolve(err)
+	s.Equal(http.StatusRequestEntityTooLarge, status)
+	s.Equal("not enough storage space: this needs 6 B, and 5 B of your 10 B limit is left", msg)
+	s.Equal(before, s.dirEntries())
+	s.Equal(1, s.fileRows())
+	s.NoFileExists(path)
+
+	s.upload(userID, 0, "c.txt", "12345")
+	s.Equal(2, s.fileRows())
+}
+
 // A new file is empty bytes on disk. Its type is sniffed like an upload's, so the name's extension does not set it.
 func (s *FileServiceTestSuite) TestCreateFile_StoresEmptyFile() {
 	userID := s.seedUser()
@@ -2861,6 +2918,47 @@ func (s *FileServiceTestSuite) TestCopy_FilesAndFolders() {
 	}}, s.logs("copied items"))
 }
 
+// A copy needs the bytes of its files and of the folder trees under it. One that does not fit adds nothing, and one
+// that fills the limit to the byte goes in. An empty folder needs nothing, so it copies even over the limit.
+func (s *FileServiceTestSuite) TestCopy_StorageLimit() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	photos := s.createFolder(userID, 0, "Photos")
+	cars := s.createFolder(userID, photos.ID, "Cars")
+	s.upload(userID, photos.ID, "x.txt", "xx")
+	s.upload(userID, cars.ID, "y.txt", "yyy")
+	a := s.upload(userID, 0, "a.txt", "a")
+	empty := s.createFolder(userID, 0, "Empty")
+	archive := s.createFolder(userID, 0, "Archive")
+	s.setStorageLimit(userID, 11)
+
+	err := svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID, a.ID})
+
+	s.Equal("not enough storage space: this needs 6 B, and 5 B of your 11 B limit is left", s.errorMessage(err))
+	s.Empty(s.copyJobs())
+	s.Equal(7, s.fileRows())
+
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photos.ID}))
+	s.setStorageLimit(userID, 5)
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{empty.ID}))
+	s.Len(s.copyJobs(), 2)
+}
+
+// The dashboard shows the user's limit, and nil without one.
+func (s *FileServiceTestSuite) TestGetDashboard_StorageLimit() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+
+	dashboard, err := svc.GetDashboard(context.Background(), userID)
+	s.Require().NoError(err)
+	s.Nil(dashboard.StorageLimitBytes)
+
+	s.setStorageLimit(userID, 2<<30)
+	dashboard, err = svc.GetDashboard(context.Background(), userID)
+	s.Require().NoError(err)
+	s.Equal(new(int64(2<<30)), dashboard.StorageLimitBytes)
+}
+
 func (s *FileServiceTestSuite) TestCopy_ToRoot() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -4484,6 +4582,11 @@ func (s *FileServiceTestSuite) seedUserWithEmail(email string) int64 {
 	})
 	s.Require().NoError(err)
 	return u.ID
+}
+
+func (s *FileServiceTestSuite) setStorageLimit(userID, limit int64) {
+	_, err := s.TC.DB.ExecContext(context.Background(), `UPDATE users SET storage_limit_bytes = $1 WHERE id = $2`, limit, userID)
+	s.Require().NoError(err)
 }
 
 func (s *FileServiceTestSuite) seedFile(userID int64, name string) int64 {
