@@ -111,39 +111,37 @@ func (_c *MockFileServiceInterface_AddFavorites_Call) RunAndReturn(run func(ctx 
 	return _c
 }
 
-// CheckUpload provides a mock function for the type MockFileServiceInterface
-func (_mock *MockFileServiceInterface) CheckUpload(ctx context.Context, userID int64, parentID int64, name string, size int64) error {
-	ret := _mock.Called(ctx, userID, parentID, name, size)
+// CancelUpload provides a mock function for the type MockFileServiceInterface
+func (_mock *MockFileServiceInterface) CancelUpload(ctx context.Context, userID int64, uploadID string) error {
+	ret := _mock.Called(ctx, userID, uploadID)
 
 	if len(ret) == 0 {
-		panic("no return value specified for CheckUpload")
+		panic("no return value specified for CancelUpload")
 	}
 
 	var r0 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, int64) error); ok {
-		r0 = returnFunc(ctx, userID, parentID, name, size)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, string) error); ok {
+		r0 = returnFunc(ctx, userID, uploadID)
 	} else {
 		r0 = ret.Error(0)
 	}
 	return r0
 }
 
-// MockFileServiceInterface_CheckUpload_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CheckUpload'
-type MockFileServiceInterface_CheckUpload_Call struct {
+// MockFileServiceInterface_CancelUpload_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'CancelUpload'
+type MockFileServiceInterface_CancelUpload_Call struct {
 	*mock.Call
 }
 
-// CheckUpload is a helper method to define mock.On call
+// CancelUpload is a helper method to define mock.On call
 //   - ctx context.Context
 //   - userID int64
-//   - parentID int64
-//   - name string
-//   - size int64
-func (_e *MockFileServiceInterface_Expecter) CheckUpload(ctx any, userID any, parentID any, name any, size any) *MockFileServiceInterface_CheckUpload_Call {
-	return &MockFileServiceInterface_CheckUpload_Call{Call: _e.mock.On("CheckUpload", ctx, userID, parentID, name, size)}
+//   - uploadID string
+func (_e *MockFileServiceInterface_Expecter) CancelUpload(ctx any, userID any, uploadID any) *MockFileServiceInterface_CancelUpload_Call {
+	return &MockFileServiceInterface_CancelUpload_Call{Call: _e.mock.On("CancelUpload", ctx, userID, uploadID)}
 }
 
-func (_c *MockFileServiceInterface_CheckUpload_Call) Run(run func(ctx context.Context, userID int64, parentID int64, name string, size int64)) *MockFileServiceInterface_CheckUpload_Call {
+func (_c *MockFileServiceInterface_CancelUpload_Call) Run(run func(ctx context.Context, userID int64, uploadID string)) *MockFileServiceInterface_CancelUpload_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -153,35 +151,25 @@ func (_c *MockFileServiceInterface_CheckUpload_Call) Run(run func(ctx context.Co
 		if args[1] != nil {
 			arg1 = args[1].(int64)
 		}
-		var arg2 int64
+		var arg2 string
 		if args[2] != nil {
-			arg2 = args[2].(int64)
-		}
-		var arg3 string
-		if args[3] != nil {
-			arg3 = args[3].(string)
-		}
-		var arg4 int64
-		if args[4] != nil {
-			arg4 = args[4].(int64)
+			arg2 = args[2].(string)
 		}
 		run(
 			arg0,
 			arg1,
 			arg2,
-			arg3,
-			arg4,
 		)
 	})
 	return _c
 }
 
-func (_c *MockFileServiceInterface_CheckUpload_Call) Return(err error) *MockFileServiceInterface_CheckUpload_Call {
+func (_c *MockFileServiceInterface_CancelUpload_Call) Return(err error) *MockFileServiceInterface_CancelUpload_Call {
 	_c.Call.Return(err)
 	return _c
 }
 
-func (_c *MockFileServiceInterface_CheckUpload_Call) RunAndReturn(run func(ctx context.Context, userID int64, parentID int64, name string, size int64) error) *MockFileServiceInterface_CheckUpload_Call {
+func (_c *MockFileServiceInterface_CancelUpload_Call) RunAndReturn(run func(ctx context.Context, userID int64, uploadID string) error) *MockFileServiceInterface_CancelUpload_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -496,8 +484,8 @@ func (_c *MockFileServiceInterface_CreateFolderTree_Call) RunAndReturn(run func(
 }
 
 // FinishUpload provides a mock function for the type MockFileServiceInterface
-func (_mock *MockFileServiceInterface) FinishUpload(ctx context.Context, userID int64, parentID int64, name string, path string) (*file.File, error) {
-	ret := _mock.Called(ctx, userID, parentID, name, path)
+func (_mock *MockFileServiceInterface) FinishUpload(ctx context.Context, userID int64, parentID int64, uploadID string, name string, path string) (*file.File, error) {
+	ret := _mock.Called(ctx, userID, parentID, uploadID, name, path)
 
 	if len(ret) == 0 {
 		panic("no return value specified for FinishUpload")
@@ -505,18 +493,18 @@ func (_mock *MockFileServiceInterface) FinishUpload(ctx context.Context, userID 
 
 	var r0 *file.File
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, string) (*file.File, error)); ok {
-		return returnFunc(ctx, userID, parentID, name, path)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, string, string) (*file.File, error)); ok {
+		return returnFunc(ctx, userID, parentID, uploadID, name, path)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, string) *file.File); ok {
-		r0 = returnFunc(ctx, userID, parentID, name, path)
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, string, string) *file.File); ok {
+		r0 = returnFunc(ctx, userID, parentID, uploadID, name, path)
 	} else {
 		if ret.Get(0) != nil {
 			r0 = ret.Get(0).(*file.File)
 		}
 	}
-	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int64, string, string) error); ok {
-		r1 = returnFunc(ctx, userID, parentID, name, path)
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, int64, string, string, string) error); ok {
+		r1 = returnFunc(ctx, userID, parentID, uploadID, name, path)
 	} else {
 		r1 = ret.Error(1)
 	}
@@ -532,13 +520,14 @@ type MockFileServiceInterface_FinishUpload_Call struct {
 //   - ctx context.Context
 //   - userID int64
 //   - parentID int64
+//   - uploadID string
 //   - name string
 //   - path string
-func (_e *MockFileServiceInterface_Expecter) FinishUpload(ctx any, userID any, parentID any, name any, path any) *MockFileServiceInterface_FinishUpload_Call {
-	return &MockFileServiceInterface_FinishUpload_Call{Call: _e.mock.On("FinishUpload", ctx, userID, parentID, name, path)}
+func (_e *MockFileServiceInterface_Expecter) FinishUpload(ctx any, userID any, parentID any, uploadID any, name any, path any) *MockFileServiceInterface_FinishUpload_Call {
+	return &MockFileServiceInterface_FinishUpload_Call{Call: _e.mock.On("FinishUpload", ctx, userID, parentID, uploadID, name, path)}
 }
 
-func (_c *MockFileServiceInterface_FinishUpload_Call) Run(run func(ctx context.Context, userID int64, parentID int64, name string, path string)) *MockFileServiceInterface_FinishUpload_Call {
+func (_c *MockFileServiceInterface_FinishUpload_Call) Run(run func(ctx context.Context, userID int64, parentID int64, uploadID string, name string, path string)) *MockFileServiceInterface_FinishUpload_Call {
 	_c.Call.Run(func(args mock.Arguments) {
 		var arg0 context.Context
 		if args[0] != nil {
@@ -560,12 +549,17 @@ func (_c *MockFileServiceInterface_FinishUpload_Call) Run(run func(ctx context.C
 		if args[4] != nil {
 			arg4 = args[4].(string)
 		}
+		var arg5 string
+		if args[5] != nil {
+			arg5 = args[5].(string)
+		}
 		run(
 			arg0,
 			arg1,
 			arg2,
 			arg3,
 			arg4,
+			arg5,
 		)
 	})
 	return _c
@@ -576,7 +570,7 @@ func (_c *MockFileServiceInterface_FinishUpload_Call) Return(file1 *file.File, e
 	return _c
 }
 
-func (_c *MockFileServiceInterface_FinishUpload_Call) RunAndReturn(run func(ctx context.Context, userID int64, parentID int64, name string, path string) (*file.File, error)) *MockFileServiceInterface_FinishUpload_Call {
+func (_c *MockFileServiceInterface_FinishUpload_Call) RunAndReturn(run func(ctx context.Context, userID int64, parentID int64, uploadID string, name string, path string) (*file.File, error)) *MockFileServiceInterface_FinishUpload_Call {
 	_c.Call.Return(run)
 	return _c
 }
@@ -2071,6 +2065,87 @@ func (_c *MockFileServiceInterface_SetHidden_Call) Return(err error) *MockFileSe
 }
 
 func (_c *MockFileServiceInterface_SetHidden_Call) RunAndReturn(run func(ctx context.Context, userID int64, ids []int64, hidden bool) error) *MockFileServiceInterface_SetHidden_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
+// StartUpload provides a mock function for the type MockFileServiceInterface
+func (_mock *MockFileServiceInterface) StartUpload(ctx context.Context, userID int64, parentID int64, uploadID string, name string, size int64) error {
+	ret := _mock.Called(ctx, userID, parentID, uploadID, name, size)
+
+	if len(ret) == 0 {
+		panic("no return value specified for StartUpload")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, int64, string, string, int64) error); ok {
+		r0 = returnFunc(ctx, userID, parentID, uploadID, name, size)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockFileServiceInterface_StartUpload_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'StartUpload'
+type MockFileServiceInterface_StartUpload_Call struct {
+	*mock.Call
+}
+
+// StartUpload is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID int64
+//   - parentID int64
+//   - uploadID string
+//   - name string
+//   - size int64
+func (_e *MockFileServiceInterface_Expecter) StartUpload(ctx any, userID any, parentID any, uploadID any, name any, size any) *MockFileServiceInterface_StartUpload_Call {
+	return &MockFileServiceInterface_StartUpload_Call{Call: _e.mock.On("StartUpload", ctx, userID, parentID, uploadID, name, size)}
+}
+
+func (_c *MockFileServiceInterface_StartUpload_Call) Run(run func(ctx context.Context, userID int64, parentID int64, uploadID string, name string, size int64)) *MockFileServiceInterface_StartUpload_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 int64
+		if args[2] != nil {
+			arg2 = args[2].(int64)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		var arg4 string
+		if args[4] != nil {
+			arg4 = args[4].(string)
+		}
+		var arg5 int64
+		if args[5] != nil {
+			arg5 = args[5].(int64)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+			arg5,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileServiceInterface_StartUpload_Call) Return(err error) *MockFileServiceInterface_StartUpload_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockFileServiceInterface_StartUpload_Call) RunAndReturn(run func(ctx context.Context, userID int64, parentID int64, uploadID string, name string, size int64) error) *MockFileServiceInterface_StartUpload_Call {
 	_c.Call.Return(run)
 	return _c
 }

@@ -44,13 +44,19 @@ var (
 	errNoLength       = apperr.New(apperr.KindInvalid, "the upload length is required")
 )
 
-// Hooks connect the uploads to the app. Meta is the metadata the client sent with the upload.
+// Hooks connect the uploads to the app. id is the upload ID, and meta the metadata the client sent with the upload.
 type Hooks struct {
 	// Create checks a new upload before any bytes come in. It returns the metadata to keep.
-	Create func(ctx context.Context, userID, size int64, meta map[string]string) (map[string]string, error)
+	Create func(ctx context.Context, userID int64, id string, size int64, meta map[string]string) (map[string]string, error)
 	// Finish turns the bytes at path into a file. Its result goes to the client as JSON.
-	Finish func(ctx context.Context, userID int64, meta map[string]string, path string) (any, error)
+	Finish func(ctx context.Context, userID int64, id string, meta map[string]string, path string) (any, error)
+	// Cancel frees the hold of an upload that is gone: the client cancelled it, or tusd failed to make it after Create
+	// passed. It runs after tusd has answered, so its error is only logged, and the upload sweep frees the hold later.
+	Cancel func(ctx context.Context, userID int64, id string) error
 }
+
+// createdKey holds where the create hook notes the ID it gave a new upload.
+type createdKey struct{}
 
 // Partial is an upload still in progress, as the upload sweep sees it.
 type Partial struct {
@@ -69,6 +75,7 @@ type Handler struct {
 	next   http.Handler
 	store  filestore.FileStore
 	prefix string
+	cancel func(context.Context, int64, string) error
 	resp   *apperr.Responder
 	logger *zap.Logger
 }
@@ -91,6 +98,7 @@ func NewHandler(dir, basePath string, hooks Hooks, resp *apperr.Responder, logge
 	h := &Handler{
 		store:  store,
 		prefix: strings.TrimSuffix(basePath, "/"),
+		cancel: hooks.Cancel,
 		resp:   resp,
 		logger: logger,
 	}
@@ -121,12 +129,37 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	id := strings.Trim(strings.TrimPrefix(r.URL.Path, h.prefix), "/")
 	if id == "" {
-		w = &relativeLocation{ResponseWriter: w}
-	} else if err := h.checkOwner(r.Context(), id, userID); err != nil {
+		// tusd makes the upload after the create hook. When that fails, the hold goes here, or each new try of the
+		// client would hold the space again.
+		var created string
+		r = r.WithContext(context.WithValue(r.Context(), createdKey{}, &created))
+		h.next.ServeHTTP(&relativeLocation{ResponseWriter: w}, r)
+		if created == "" {
+			return
+		}
+		if _, err := h.store.GetUpload(context.WithoutCancel(r.Context()), created); errors.Is(err, tusd.ErrNotFound) {
+			h.freeHold(r.Context(), userID, created)
+		}
+		return
+	}
+	if err := h.checkOwner(r.Context(), id, userID); err != nil {
 		h.resp.Error(w, r, err)
 		return
 	}
-	h.next.ServeHTTP(w, r)
+
+	// tusd has no hook after it removes an upload, and a hold freed before a failed remove would leave the upload
+	// going on with none. So the hold goes here, once the answer shows that the upload is gone.
+	isDelete := r.Method == http.MethodDelete ||
+		(r.Method == http.MethodPost && r.Header.Get("X-Http-Method-Override") == http.MethodDelete)
+	if !isDelete {
+		h.next.ServeHTTP(w, r)
+		return
+	}
+	sw := &statusWriter{ResponseWriter: w}
+	h.next.ServeHTTP(sw, r)
+	if sw.status == http.StatusNoContent {
+		h.freeHold(r.Context(), userID, id)
+	}
 }
 
 // checkOwner answers 404 for an upload of another user, so an upload ID never shows that the upload exists.
@@ -152,7 +185,7 @@ func (h *Handler) checkOwner(ctx context.Context, id string, userID int64) error
 	return nil
 }
 
-func (h *Handler) create(hook func(context.Context, int64, int64, map[string]string) (map[string]string, error)) func(tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
+func (h *Handler) create(hook func(context.Context, int64, string, int64, map[string]string) (map[string]string, error)) func(tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
 	return func(event tusd.HookEvent) (tusd.HTTPResponse, tusd.FileInfoChanges, error) {
 		userID, ok := middleware.UserIDFromContext(event.Context)
 		if !ok {
@@ -163,13 +196,16 @@ func (h *Handler) create(hook func(context.Context, int64, int64, map[string]str
 			return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, h.tusError(errNoLength)
 		}
 
-		meta, err := hook(event.Context, userID, event.Upload.Size, event.Upload.MetaData)
-		if err != nil {
-			return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, h.tusError(err)
-		}
 		id, err := utils.NewStorageKey()
 		if err != nil {
 			return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, h.tusError(err)
+		}
+		meta, err := hook(event.Context, userID, id, event.Upload.Size, event.Upload.MetaData)
+		if err != nil {
+			return tusd.HTTPResponse{}, tusd.FileInfoChanges{}, h.tusError(err)
+		}
+		if created, ok := event.Context.Value(createdKey{}).(*string); ok {
+			*created = id
 		}
 
 		kept := make(map[string]string, len(meta)+1)
@@ -181,7 +217,7 @@ func (h *Handler) create(hook func(context.Context, int64, int64, map[string]str
 
 // finish runs when the last byte is in. The partial files go in all cases: the hook moves the bytes on success, and
 // after a failure the client cannot finish the upload again, because the server already has all of its bytes.
-func (h *Handler) finish(hook func(context.Context, int64, map[string]string, string) (any, error)) func(tusd.HookEvent) (tusd.HTTPResponse, error) {
+func (h *Handler) finish(hook func(context.Context, int64, string, map[string]string, string) (any, error)) func(tusd.HookEvent) (tusd.HTTPResponse, error) {
 	return func(event tusd.HookEvent) (tusd.HTTPResponse, error) {
 		upload := event.Upload
 		defer h.removePartial(upload)
@@ -190,7 +226,7 @@ func (h *Handler) finish(hook func(context.Context, int64, map[string]string, st
 		if err != nil {
 			return tusd.HTTPResponse{}, h.tusError(fmt.Errorf("failed to read upload owner: %w", err))
 		}
-		result, err := hook(event.Context, userID, upload.MetaData, upload.Storage[filestore.StorageKeyPath])
+		result, err := hook(event.Context, userID, upload.ID, upload.MetaData, upload.Storage[filestore.StorageKeyPath])
 		if err != nil {
 			return tusd.HTTPResponse{}, h.tusError(err)
 		}
@@ -203,6 +239,14 @@ func (h *Handler) finish(hook func(context.Context, int64, map[string]string, st
 			Body:       string(body),
 			Header:     tusd.HTTPHeader{"Content-Type": "application/json"},
 		}, nil
+	}
+}
+
+// freeHold runs the cancel hook for an upload that is gone. The client can hang up once tusd has answered, so the hook
+// runs without the request's cancel.
+func (h *Handler) freeHold(ctx context.Context, userID int64, id string) {
+	if err := h.cancel(context.WithoutCancel(ctx), userID, id); err != nil {
+		h.logger.Error("failed to free the hold of an upload", zap.String("upload_id", id), zap.Error(err))
 	}
 }
 
@@ -250,6 +294,22 @@ func (w *relativeLocation) Unwrap() http.ResponseWriter {
 	return w.ResponseWriter
 }
 
+// statusWriter keeps the status of tusd's answer, so ServeHTTP can tell whether tusd removed an upload.
+type statusWriter struct {
+	http.ResponseWriter
+	status int
+}
+
+func (w *statusWriter) WriteHeader(status int) {
+	w.status = status
+	w.ResponseWriter.WriteHeader(status)
+}
+
+// Unwrap lets tusd set the read deadlines through http.ResponseController.
+func (w *statusWriter) Unwrap() http.ResponseWriter {
+	return w.ResponseWriter
+}
+
 // zapHandler sends the warnings and errors of tusd to zap, so they look like the other logs. tusd also logs every
 // request at info level, and zapHandler drops those.
 type zapHandler struct {
@@ -288,9 +348,10 @@ func (h zapHandler) WithGroup(string) slog.Handler {
 	return h
 }
 
-// ListStale returns the uploads under dir that got no new bytes since cutoff. A half left of an upload, a data file
-// with no info file or the other way round, counts too. It skips names it does not know, so a wrong dir loses nothing.
-func ListStale(dir string, cutoff time.Time) ([]Partial, error) {
+// ListStale returns the uploads under dir that got no new bytes since cutoff, or no byte at all since emptyCutoff. A
+// half left of an upload, a data file with no info file or the other way round, counts too. It skips names it does not
+// know, so a wrong dir loses nothing.
+func ListStale(dir string, cutoff, emptyCutoff time.Time) ([]Partial, error) {
 	root, err := os.OpenRoot(filepath.Join(dir, PartialDir))
 	if errors.Is(err, fs.ErrNotExist) {
 		return nil, nil
@@ -331,6 +392,7 @@ func ListStale(dir string, cutoff time.Time) ([]Partial, error) {
 		}
 	}
 
+	cutoffs := map[bool]time.Time{false: cutoff, true: emptyCutoff}
 	var stale []Partial
 	for id, h := range byID {
 		p := Partial{ID: id}
@@ -339,7 +401,7 @@ func ListStale(dir string, cutoff time.Time) ([]Partial, error) {
 		} else {
 			p.ModTime = h.info.ModTime()
 		}
-		if !p.ModTime.Before(cutoff) {
+		if !p.ModTime.Before(cutoffs[p.Size == 0]) {
 			continue
 		}
 		// A broken info file still goes. The sweep only loses the owner and the length for its log.
@@ -354,6 +416,21 @@ func ListStale(dir string, cutoff time.Time) ([]Partial, error) {
 	}
 	slices.SortFunc(stale, func(a, b Partial) int { return strings.Compare(a.ID, b.ID) })
 	return stale, nil
+}
+
+// Exists tells whether the data file of the upload id is still under dir.
+func Exists(dir, id string) (bool, error) {
+	if !utils.IsStorageKey(id) {
+		return false, fmt.Errorf("invalid upload id %q", id)
+	}
+	_, err := os.Stat(filepath.Join(dir, PartialDir, id))
+	if errors.Is(err, fs.ErrNotExist) {
+		return false, nil
+	}
+	if err != nil {
+		return false, fmt.Errorf("failed to read partial upload: %w", err)
+	}
+	return true, nil
 }
 
 // Remove removes both files of the upload id under dir. A missing file counts as removed, so the sweep can run twice.

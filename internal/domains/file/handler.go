@@ -136,26 +136,26 @@ func (h *FileHandler) ResolveFolder(w http.ResponseWriter, r *http.Request) {
 
 // UploadHooks connect the chunked uploads to the service. The client sends the file name and the folder as metadata.
 func (h *FileHandler) UploadHooks() uploads.Hooks {
-	return uploads.Hooks{Create: h.checkUpload, Finish: h.finishUpload}
+	return uploads.Hooks{Create: h.startUpload, Finish: h.finishUpload, Cancel: h.service.CancelUpload}
 }
 
-func (h *FileHandler) checkUpload(ctx context.Context, userID, size int64, meta map[string]string) (map[string]string, error) {
+func (h *FileHandler) startUpload(ctx context.Context, userID int64, id string, size int64, meta map[string]string) (map[string]string, error) {
 	parentID, err := utils.OptionalID(meta[uploadParentKey], "parent_id")
 	if err != nil {
 		return nil, err
 	}
-	if err := h.service.CheckUpload(ctx, userID, parentID, meta[uploadNameKey], size); err != nil {
+	if err := h.service.StartUpload(ctx, userID, parentID, id, meta[uploadNameKey], size); err != nil {
 		return nil, err
 	}
 	return map[string]string{uploadNameKey: meta[uploadNameKey], uploadParentKey: meta[uploadParentKey]}, nil
 }
 
-func (h *FileHandler) finishUpload(ctx context.Context, userID int64, meta map[string]string, path string) (any, error) {
+func (h *FileHandler) finishUpload(ctx context.Context, userID int64, id string, meta map[string]string, path string) (any, error) {
 	parentID, err := utils.OptionalID(meta[uploadParentKey], "parent_id")
 	if err != nil {
 		return nil, err
 	}
-	f, err := h.service.FinishUpload(ctx, userID, parentID, meta[uploadNameKey], path)
+	f, err := h.service.FinishUpload(ctx, userID, parentID, id, meta[uploadNameKey], path)
 	if err != nil {
 		return nil, err
 	}

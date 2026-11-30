@@ -62,9 +62,9 @@ const COUNT_FORMAT = new Intl.NumberFormat();
 const SHARE_FORMAT = new Intl.NumberFormat(undefined, { style: "percent", maximumFractionDigits: 0 });
 
 // What the storage card measures, by whether the user has a storage limit.
-const CAPACITY_LABELS: Record<`${boolean}`, string> = {
-    true: "storage limit",
-    false: "total space",
+const CAPACITY_LABELS: Record<`${boolean}`, (size: string) => string> = {
+    true: (size) => `of your ${size} limit`,
+    false: (size) => `of ${size} total space`,
 };
 
 const fileStore = useFileStore();
@@ -93,7 +93,9 @@ const takenBytes = computed<number>(() => {
     if (limitBytes.value === null) return totalBytes.value - freeBytes.value;
     return usedBytes.value;
 });
-const capacityLabel = computed<string>(() => CAPACITY_LABELS[`${limitBytes.value !== null}`]);
+const capacityLabel = computed<string>(() =>
+    CAPACITY_LABELS[`${limitBytes.value !== null}`](vueHelper.formatBytes(capacityBytes.value)),
+);
 
 // The free space is the empty track of the bar, so the blocks are the used parts only. Other data is what the disk
 // holds besides this user's files and trash, and the space it keeps for root. A limit counts only the user's own
@@ -238,9 +240,7 @@ onMounted(getData);
                             </span>
                             <span class="text-base font-medium text-fg-muted">available</span>
                         </p>
-                        <p class="text-sm text-fg-muted">
-                            of {{ vueHelper.formatBytes(capacityBytes) }} {{ capacityLabel }} · {{ usedLabel }} used
-                        </p>
+                        <p class="text-sm text-fg-muted">{{ capacityLabel }} · {{ usedLabel }} used</p>
                     </template>
                     <div v-else-if="loading" class="flex flex-col gap-2 pt-1">
                         <Skeleton width="10rem" height="2.5rem" />

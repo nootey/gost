@@ -15,6 +15,12 @@ type Querier interface {
 	AssignPermissionToRole(ctx context.Context, arg AssignPermissionToRoleParams) error
 	ConfirmUserEmail(ctx context.Context, id int64) error
 	CountBuildingDownloads(ctx context.Context, userID int64) (int64, error)
+	// The folder copies in progress that also copy what goes into the folder: those whose source is the folder or a
+	// folder above it. Like SumCopyingBytes, the walk up passes only live rows that do not copy, because the copy job
+	// stops at the others. UNION drops a row it has already seen, so a loop in the data ends the walk.
+	CountCopiesReading(ctx context.Context, arg CountCopiesReadingParams) (int64, error)
+	// The user's folder copies in progress. The space check reads it before the slower SumCopyingBytes.
+	CountCopyingFolders(ctx context.Context, userID int64) (int64, error)
 	// Adds a copy of each live item in ids to the folder, marked as copying. keys[i] is the new storage key of ids[i],
 	// empty for a folder. A parent_id of 0 means the root.
 	CreateCopyRoots(ctx context.Context, arg CreateCopyRootsParams) ([]int64, error)
@@ -26,6 +32,7 @@ type Querier interface {
 	CreateFolders(ctx context.Context, arg CreateFoldersParams) error
 	CreatePermission(ctx context.Context, arg CreatePermissionParams) (Permission, error)
 	CreateRole(ctx context.Context, arg CreateRoleParams) (Role, error)
+	CreateUpload(ctx context.Context, arg CreateUploadParams) error
 	CreateUser(ctx context.Context, arg CreateUserParams) (User, error)
 	// Deletes a file copy root whose source has no bytes left to copy.
 	DeleteCopyRoot(ctx context.Context, arg DeleteCopyRootParams) error
@@ -36,6 +43,8 @@ type Querier interface {
 	DeleteExpiredDownloads(ctx context.Context, arg DeleteExpiredDownloadsParams) ([]DeleteExpiredDownloadsRow, error)
 	// Deletes the rows in ids. A row outside the root_ids groups stays.
 	DeletePurgeRows(ctx context.Context, arg DeletePurgeRowsParams) (int64, error)
+	DeleteUpload(ctx context.Context, arg DeleteUploadParams) error
+	DeleteUploads(ctx context.Context, ids []string) error
 	// Marks a zip that is still building as failed, so the client stops waiting for it.
 	FailDownload(ctx context.Context, arg FailDownloadParams) error
 	// Clears the copying mark, so the copy roots work like any other item.
@@ -99,6 +108,8 @@ type Querier interface {
 	ListNamesByParentAndPrefix(ctx context.Context, arg ListNamesByParentAndPrefixParams) ([]string, error)
 	// The same as ListNamesByParentAndPrefix, for many folders at once. A name that matches another folder's prefix is still taken.
 	ListNamesByParentsAndPrefixes(ctx context.Context, arg ListNamesByParentsAndPrefixesParams) ([]ListNamesByParentsAndPrefixesRow, error)
+	// The uploads started more than age_hours ago. The sweep frees the ones whose upload files are gone.
+	ListOldUploads(ctx context.Context, ageHours int32) ([]Upload, error)
 	// The names in keys that no row has as its storage key.
 	ListOrphanKeys(ctx context.Context, keys []string) ([]string, error)
 	// Up to batch_size rows of the root_ids groups with no rows under them. The parent_id foreign key blocks
@@ -176,9 +187,17 @@ type Querier interface {
 	// A null limit removes it. A root user, whose role has root_access, stays out, like in the users list: no admin
 	// manages it.
 	SetStorageLimit(ctx context.Context, arg SetStorageLimitParams) (User, error)
-	// The bytes of the live items in ids and of the live rows at any depth under the folders among them. UNION drops a
-	// row it has already seen, so a loop in the data ends the walk.
-	SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (int64, error)
+	// The bytes the user's folder copies still have to add. It picks the rows the way the copy job does (ListCopyFolders,
+	// ListUncopiedChildren): under each copy folder, each live source row with no copy in it yet, and all under such a
+	// row when it is a folder. A row that still copies is left out with all under it, because the job skips it. A file
+	// copy has its size from the start. UNION counts a row once per copy root, and a loop in the data ends the walk.
+	SumCopyingBytes(ctx context.Context, userID int64) (int64, error)
+	// The bytes of the live items in ids and of the live rows at any depth under the folders among them, each row once.
+	// copying_item_id is the first of the items that still copies or has a live row under it that still copies, 0 for
+	// none. UNION drops a row it has already seen, so a loop in the data ends the walk.
+	SumTreeBytes(ctx context.Context, arg SumTreeBytesParams) (SumTreeBytesRow, error)
+	// The bytes the user's uploads in progress hold.
+	SumUploadBytes(ctx context.Context, userID int64) (int64, error)
 	// Marks up to batch_size live rows right under parent_ids. Each row takes its parent's mark, and only a parent
 	// still in one of the root_ids groups counts. So after a restore of a group, nothing is left to mark under it.
 	TrashChildren(ctx context.Context, arg TrashChildrenParams) (int64, error)
