@@ -736,6 +736,63 @@ func (q *Queries) ListKindTotals(ctx context.Context, userID int64) ([]ListKindT
 	return items, nil
 }
 
+const listLargestFiles = `-- name: ListLargestFiles :many
+SELECT id, user_id, name, storage_key, content_type, size_bytes, created_at, updated_at, parent_id, trashed_at, trash_root_id, purge_requested_at, copied_from_id, copy_requested_at, hidden_at FROM files
+WHERE user_id = $1
+  AND storage_key IS NOT NULL
+  AND trashed_at IS NULL
+  AND hidden_at IS NULL
+  AND size_bytes > 0
+ORDER BY size_bytes DESC, id DESC
+LIMIT $2
+`
+
+type ListLargestFilesParams struct {
+	UserID   int64 `json:"user_id"`
+	RowLimit int32 `json:"row_limit"`
+}
+
+// The user's largest live files, from all folders. Folders, empty files and hidden files stay out. Like the recents,
+// the hidden check looks at the file only.
+func (q *Queries) ListLargestFiles(ctx context.Context, arg ListLargestFilesParams) ([]File, error) {
+	rows, err := q.db.QueryContext(ctx, listLargestFiles, arg.UserID, arg.RowLimit)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []File
+	for rows.Next() {
+		var i File
+		if err := rows.Scan(
+			&i.ID,
+			&i.UserID,
+			&i.Name,
+			&i.StorageKey,
+			&i.ContentType,
+			&i.SizeBytes,
+			&i.CreatedAt,
+			&i.UpdatedAt,
+			&i.ParentID,
+			&i.TrashedAt,
+			&i.TrashRootID,
+			&i.PurgeRequestedAt,
+			&i.CopiedFromID,
+			&i.CopyRequestedAt,
+			&i.HiddenAt,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
 const listLiveItems = `-- name: ListLiveItems :many
 SELECT id, user_id, name, storage_key, content_type, size_bytes, created_at, updated_at, parent_id, trashed_at, trash_root_id, purge_requested_at, copied_from_id, copy_requested_at, hidden_at FROM files
 WHERE user_id = $1

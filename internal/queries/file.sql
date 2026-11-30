@@ -511,3 +511,15 @@ WHERE user_id = sqlc.arg(user_id)
   AND storage_key IS NOT NULL
   AND trashed_at IS NULL
 GROUP BY 1, 2;
+
+-- name: ListLargestFiles :many
+-- The user's largest live files, from all folders. Folders, empty files and hidden files stay out. Like the recents,
+-- the hidden check looks at the file only.
+SELECT * FROM files
+WHERE user_id = sqlc.arg(user_id)
+  AND storage_key IS NOT NULL
+  AND trashed_at IS NULL
+  AND hidden_at IS NULL
+  AND size_bytes > 0
+ORDER BY size_bytes DESC, id DESC
+LIMIT sqlc.arg(row_limit);

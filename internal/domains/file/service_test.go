@@ -1424,6 +1424,54 @@ func (s *FileServiceTestSuite) TestGetDashboard_Empty() {
 	s.Equal(file.ItemTotals{}, dashboard.Trash)
 	s.NotNil(dashboard.Kinds)
 	s.Empty(dashboard.Kinds)
+	s.NotNil(dashboard.Largest)
+	s.Empty(dashboard.Largest)
+}
+
+// The largest files come from all folders, largest first, and the newest breaks a tie. Folders, empty files, hidden
+// files, files in the trash and other users' files stay out. Each file names the path of its folder and keeps its
+// favorite mark.
+func (s *FileServiceTestSuite) TestGetDashboard_LargestFiles() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	docs := s.createFolder(alice, 0, "Docs")
+	work := s.createFolder(alice, docs.ID, "Work")
+	s.upload(alice, work.ID, "report.txt", "1234567")
+	notes := s.upload(alice, 0, "notes.txt", "123")
+	s.upload(alice, docs.ID, "a.txt", "12345")
+	s.upload(alice, docs.ID, "b.txt", "12345")
+	s.seedFileWith(alice, "empty.txt", "text/plain", 0, 0)
+	hidden := s.upload(alice, 0, "hidden.txt", "123456789")
+	trashed := s.upload(alice, 0, "trashed.txt", "123456789")
+	s.upload(bob, 0, "bob.txt", "123456789")
+	s.Require().NoError(svc.SetHidden(context.Background(), alice, []int64{hidden.ID}, true))
+	s.Require().NoError(svc.Trash(context.Background(), alice, []int64{trashed.ID}))
+	s.Require().NoError(svc.AddFavorites(context.Background(), alice, []int64{notes.ID}))
+
+	dashboard, err := svc.GetDashboard(context.Background(), alice)
+
+	s.Require().NoError(err)
+	s.Equal([]string{"Docs/Work/report.txt", "Docs/b.txt", "Docs/a.txt", "notes.txt"}, largestEntries(dashboard.Largest))
+	s.Equal(int64(7), dashboard.Largest[0].SizeBytes)
+	for _, item := range dashboard.Largest {
+		s.Equal(item.ID == notes.ID, item.IsFavorite, item.Name)
+	}
+}
+
+// The largest files stop at 10.
+func (s *FileServiceTestSuite) TestGetDashboard_LargestTenOnly() {
+	userID := s.seedUser()
+	for i := range 12 {
+		s.seedFileWith(userID, fmt.Sprintf("file-%02d.txt", i), "text/plain", int64(i+1), 0)
+	}
+
+	dashboard, err := s.TC.Services.FileService.GetDashboard(context.Background(), userID)
+
+	s.Require().NoError(err)
+	s.Require().Len(dashboard.Largest, 10)
+	s.Equal("file-11.txt", dashboard.Largest[0].Name)
+	s.Equal("file-02.txt", dashboard.Largest[9].Name)
 }
 
 // Hidden favorites show only with ShowHidden. Like the file list, the check looks at the item only, so an item in a
@@ -4593,6 +4641,14 @@ func favoritePaths(items []*file.Favorite) map[string][]string {
 
 // recentEntries names each recent file by its path, such as "Docs/report.txt".
 func recentEntries(items []*file.RecentFile) []string {
+	entries := make([]string, len(items))
+	for i, item := range items {
+		entries[i] = strings.Join(append(slices.Clone(item.Path), item.Name), "/")
+	}
+	return entries
+}
+
+func largestEntries(items []*file.LargestFile) []string {
 	entries := make([]string, len(items))
 	for i, item := range items {
 		entries[i] = strings.Join(append(slices.Clone(item.Path), item.Name), "/")

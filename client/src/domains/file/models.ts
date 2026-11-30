@@ -116,13 +116,20 @@ export interface KindTotal {
     size_bytes: number;
 }
 
+// One of the user's largest files. path names the folders from the root down to the file's folder. A file in the root
+// has an empty path.
+export interface LargestFile extends StoredFile {
+    path: string[];
+}
+
 // The user's storage at a glance. The disk numbers count everything on the disk that holds the files, so other data
-// there takes space too. The kinds come largest first.
+// there takes space too. The kinds and the files come largest first.
 export interface Dashboard {
     disk: { total_bytes: number; free_bytes: number };
     files: ItemTotals;
     trash: ItemTotals;
     kinds: KindTotal[];
+    largest: LargestFile[];
 }
 
 // An item the user deleted. parent_id is the folder it was in.

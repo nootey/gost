@@ -1,10 +1,17 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from "vue";
 import { useFileStore } from "../../../pkg/stores/file_store.ts";
+import { useSettingsStore } from "../../../pkg/stores/settings_store.ts";
 import { useToastStore } from "../../../pkg/stores/toast_store.ts";
 import vueHelper from "../../../pkg/utils/vue_helper.ts";
+import { dirLabel, folderRoute, namesDir } from "../../../pkg/utils/folder_route.ts";
+import { isViewable, shownName } from "../../../pkg/utils/item_view.ts";
+import { useViewRoute } from "../../../pkg/utils/use_view_route.ts";
+import FileViewer from "../components/FileViewer.vue";
+import ItemIcon from "../components/ItemIcon.vue";
 import type { MeterItem } from "primevue/metergroup";
-import type { Dashboard, FileKind, ItemTotals } from "../models.ts";
+import type { RouteLocationRaw } from "vue-router";
+import type { Dashboard, FileKind, ItemTotals, LargestFile } from "../models.ts";
 
 interface KindView {
     label: string;
@@ -56,6 +63,8 @@ const SHARE_FORMAT = new Intl.NumberFormat(undefined, { style: "percent", maximu
 
 const fileStore = useFileStore();
 const toastStore = useToastStore();
+const settingsStore = useSettingsStore();
+const { viewRoute } = useViewRoute();
 
 const dashboard = ref<Dashboard | null>(null);
 const loading = ref<boolean>(true);
@@ -139,6 +148,17 @@ const slices = computed<Slice[]>(() => {
 const donutLabel = computed<string>(
     () => `Space by type: ${kindRows.value.map((row) => `${row.label} ${row.shareLabel}`).join(", ")}`,
 );
+
+const largest = computed<LargestFile[]>(() => dashboard.value?.largest ?? []);
+
+function parentRoute(item: LargestFile): RouteLocationRaw {
+    return folderRoute(namesDir(item.path));
+}
+
+// A file opens in the viewer over this page. A copying file has no bytes yet, so it does not open.
+function openRoute(item: LargestFile): RouteLocationRaw | null {
+    return isViewable(item) ? viewRoute(item.id) : null;
+}
 
 function countLabel(count: number, noun: string): string {
     return `${COUNT_FORMAT.format(count)} ${count === 1 ? noun : `${noun}s`}`;
@@ -362,6 +382,74 @@ onMounted(getData);
                     </div>
                 </div>
             </section>
+
+            <section
+                v-if="largest.length > 0 || (loading && !dashboard)"
+                class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6 lg:col-span-2"
+                aria-labelledby="largest-title"
+            >
+                <div class="flex flex-col gap-1">
+                    <h2 id="largest-title" class="text-sm font-medium text-fg-muted">Largest files</h2>
+                    <p class="text-sm text-fg-subtle">
+                        The 10 files that take the most space, from all folders. Hidden files and the trash do not show.
+                    </p>
+                </div>
+
+                <ol v-if="dashboard" class="flex flex-col divide-y divide-edge">
+                    <li
+                        v-for="(item, index) in largest"
+                        :key="item.id"
+                        class="flex items-center gap-3 py-3 first:pt-0 last:pb-0"
+                        :class="{ 'opacity-60': item.is_copying }"
+                    >
+                        <span class="w-5 shrink-0 text-right text-sm tabular-nums text-fg-subtle" aria-hidden="true">
+                            {{ index + 1 }}
+                        </span>
+                        <ItemIcon :item="item" :to="openRoute(item)" />
+                        <div class="flex min-w-0 flex-1 flex-col">
+                            <router-link
+                                v-if="openRoute(item)"
+                                :to="openRoute(item)!"
+                                class="truncate rounded-sm text-sm font-medium text-fg no-underline hover:underline"
+                                :title="item.name"
+                            >
+                                {{ shownName(item, settingsStore.settings.show_extensions) }}
+                            </router-link>
+                            <span v-else class="truncate text-sm font-medium text-fg" :title="item.name">
+                                {{ shownName(item, settingsStore.settings.show_extensions) }}
+                            </span>
+                            <router-link
+                                :to="parentRoute(item)"
+                                class="truncate text-xs text-fg-subtle no-underline hover:underline md:hidden"
+                                :title="dirLabel(namesDir(item.path))"
+                            >
+                                {{ dirLabel(namesDir(item.path)) }}
+                            </router-link>
+                        </div>
+                        <router-link
+                            :to="parentRoute(item)"
+                            class="hidden w-56 min-w-0 shrink-0 items-center gap-1.5 rounded-sm text-sm text-fg-muted no-underline hover:text-fg hover:underline md:flex"
+                            :title="`Show in ${dirLabel(namesDir(item.path))}`"
+                        >
+                            <i class="pi pi-folder-open shrink-0 text-xs" />
+                            <span class="truncate">{{ dirLabel(namesDir(item.path)) }}</span>
+                        </router-link>
+                        <span class="flex w-20 shrink-0 flex-col items-end">
+                            <span class="text-sm font-medium tabular-nums text-fg">
+                                {{ vueHelper.formatBytes(item.size_bytes) }}
+                            </span>
+                            <span class="text-xs tabular-nums text-fg-subtle">
+                                {{ shareLabel(item.size_bytes, dashboard.files.size_bytes) }}
+                            </span>
+                        </span>
+                    </li>
+                </ol>
+                <div v-else class="flex flex-col gap-4">
+                    <Skeleton v-for="row in 4" :key="row" height="2.25rem" />
+                </div>
+            </section>
         </div>
+
+        <FileViewer :items="largest" />
     </div>
 </template>
