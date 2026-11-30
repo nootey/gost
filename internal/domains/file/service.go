@@ -1,6 +1,7 @@
 package file
 
 import (
+	"cmp"
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -137,6 +138,7 @@ type FileServiceInterface interface {
 	RemoveFavorites(ctx context.Context, userID int64, ids []int64) error
 	ListFavorites(ctx context.Context, userID int64, q FavoriteQuery) (*utils.Page[*Favorite], error)
 	ListRecents(ctx context.Context, userID int64) ([]*RecentFile, error)
+	GetDashboard(ctx context.Context, userID int64) (*Dashboard, error)
 	OpenFile(ctx context.Context, userID, id int64) (*FileContent, error)
 	OpenThumbnail(ctx context.Context, userID, id int64) (*FileContent, error)
 	RequestZip(ctx context.Context, userID int64, ids []int64) (*Download, error)
@@ -676,6 +678,50 @@ func (s *FileService) ListRecents(ctx context.Context, userID int64) ([]*RecentF
 		return nil, err
 	}
 	return list, nil
+}
+
+// GetDashboard reads the user's storage at a glance. The two queries run apart, so a change between them can make the
+// kinds miss it for one load.
+func (s *FileService) GetDashboard(ctx context.Context, userID int64) (*Dashboard, error) {
+	total, free, err := utils.DiskSpace(s.cfg.Dir)
+	if err != nil {
+		return nil, err
+	}
+
+	totals, err := s.queries.GetItemTotals(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	rows, err := s.queries.ListKindTotals(ctx, userID)
+	if err != nil {
+		return nil, err
+	}
+
+	byKind := map[utils.FileKind]*KindTotal{}
+	kinds := []*KindTotal{}
+	for _, row := range rows {
+		kind := utils.KindOf(row.Extension, row.MediaType)
+		item, ok := byKind[kind]
+		if !ok {
+			item = &KindTotal{Kind: kind}
+			byKind[kind] = item
+			kinds = append(kinds, item)
+		}
+		item.Files += row.Files
+		item.SizeBytes += row.SizeBytes
+	}
+	// Empty files tie at 0 bytes, so the count and then the name keep the order fixed.
+	slices.SortFunc(kinds, func(a, b *KindTotal) int {
+		return cmp.Or(cmp.Compare(b.SizeBytes, a.SizeBytes), cmp.Compare(b.Files, a.Files), cmp.Compare(a.Kind, b.Kind))
+	})
+
+	return &Dashboard{
+		Disk:  Disk{TotalBytes: total, FreeBytes: free},
+		Files: ItemTotals{Folders: totals.Folders, Files: totals.Files, SizeBytes: totals.SizeBytes},
+		Trash: ItemTotals{Folders: totals.TrashFolders, Files: totals.TrashFiles, SizeBytes: totals.TrashSizeBytes},
+		Kinds: kinds,
+	}, nil
 }
 
 // OpenFile opens one live file of the user for a download. A folder downloads as a zip, and a file that still copies

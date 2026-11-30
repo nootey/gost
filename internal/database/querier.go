@@ -47,6 +47,10 @@ type Querier interface {
 	GetDefaultRole(ctx context.Context) (Role, error)
 	GetDownload(ctx context.Context, arg GetDownloadParams) (Download, error)
 	GetFile(ctx context.Context, arg GetFileParams) (File, error)
+	// Counts the user's folders and files and adds up the file sizes, once for the live items and once for the trash. A
+	// folder has size 0. Hidden items count. A group marked for a permanent delete is left out, like in the trash view.
+	// Rows the trash job has not marked yet still count as live.
+	GetItemTotals(ctx context.Context, userID int64) (GetItemTotalsRow, error)
 	GetPermissionByName(ctx context.Context, name string) (Permission, error)
 	GetRoleByName(ctx context.Context, name string) (Role, error)
 	GetUserByEmail(ctx context.Context, email string) (User, error)
@@ -81,6 +85,10 @@ type Querier interface {
 	// The folders right under parent_ids in one of the root_ids groups: the next level of the trash job.
 	// It skips the group roots, because the job starts from them.
 	ListGroupFolders(ctx context.Context, arg ListGroupFoldersParams) ([]int64, error)
+	// Counts the user's live files and adds up their sizes by extension and sniffed type, so the service can sort them
+	// into kinds. The extension is lowercase without the dot, and empty for a name with none: a dot file such as .env, or
+	// a name that ends in a dot. Hidden files count.
+	ListKindTotals(ctx context.Context, userID int64) ([]ListKindTotalsRow, error)
 	// The live items in ids, without locks. A zip request checks them, and the zip job reads them again when it starts.
 	ListLiveItems(ctx context.Context, arg ListLiveItemsParams) ([]File, error)
 	ListNamesByParentAndPrefix(ctx context.Context, arg ListNamesByParentAndPrefixParams) ([]string, error)

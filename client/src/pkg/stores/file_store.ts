@@ -6,6 +6,7 @@ import type { ChunkedUpload } from "../api/upload_client.ts";
 import type {
     Activity,
     ActivityQuery,
+    Dashboard,
     DownloadList,
     DownloadResponse,
     Favorite,
@@ -163,6 +164,11 @@ export const useFileStore = defineStore("file", {
 
         async listRecents(): Promise<RecentList> {
             const response = await apiClient.get<RecentList>("recents");
+            return response.data;
+        },
+
+        async getDashboard(): Promise<Dashboard> {
+            const response = await apiClient.get<Dashboard>("dashboard");
             return response.data;
         },
 

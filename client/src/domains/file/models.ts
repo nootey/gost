@@ -99,6 +99,32 @@ export interface RecentList {
     files: RecentFile[];
 }
 
+// A group of file types. The extension decides first, the sniffed type second.
+export type FileKind = "pictures" | "videos" | "audio" | "documents" | "archives" | "other";
+
+// Folders and files, and the total size of the files.
+export interface ItemTotals {
+    folders: number;
+    files: number;
+    size_bytes: number;
+}
+
+// The user's live files of one kind.
+export interface KindTotal {
+    kind: FileKind;
+    files: number;
+    size_bytes: number;
+}
+
+// The user's storage at a glance. The disk numbers count everything on the disk that holds the files, so other data
+// there takes space too. The kinds come largest first.
+export interface Dashboard {
+    disk: { total_bytes: number; free_bytes: number };
+    files: ItemTotals;
+    trash: ItemTotals;
+    kinds: KindTotal[];
+}
+
 // An item the user deleted. parent_id is the folder it was in.
 export interface TrashedFile extends StoredFile {
     trashed_at: string;

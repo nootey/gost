@@ -1350,6 +1350,82 @@ func (s *FileServiceTestSuite) TestListRecents_NewestTenOnly() {
 	s.Equal("file-02.txt", list[9].Name)
 }
 
+// The dashboard counts folders and files and adds up the sizes, once for the live items and once for the trash. Hidden
+// items and the rows under a deleted folder count. A group marked for a permanent delete and other users' items do not.
+func (s *FileServiceTestSuite) TestGetDashboard_CountsFilesAndTrash() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	docs := s.createFolder(alice, 0, "Docs")
+	work := s.createFolder(alice, docs.ID, "Work")
+	s.upload(alice, work.ID, "report.txt", "12345")
+	hidden := s.upload(alice, 0, "hidden.txt", "123")
+	old := s.createFolder(alice, 0, "Old")
+	s.createFolder(alice, old.ID, "Older")
+	s.upload(alice, old.ID, "a.txt", "1234567")
+	s.upload(alice, old.ID, "b.txt", "12")
+	gone := s.createFolder(alice, 0, "Gone")
+	s.upload(alice, gone.ID, "gone.txt", "123456789")
+	s.upload(bob, 0, "bob.txt", "bob")
+	s.Require().NoError(svc.SetHidden(context.Background(), alice, []int64{hidden.ID}, true))
+	s.Require().NoError(svc.Trash(context.Background(), alice, []int64{old.ID, gone.ID}))
+	s.workTrashJobs()
+	s.Require().NoError(svc.Purge(context.Background(), alice, []int64{gone.ID}))
+
+	dashboard, err := svc.GetDashboard(context.Background(), alice)
+
+	s.Require().NoError(err)
+	s.Equal(file.ItemTotals{Folders: 2, Files: 2, SizeBytes: 8}, dashboard.Files)
+	s.Equal(file.ItemTotals{Folders: 2, Files: 2, SizeBytes: 9}, dashboard.Trash)
+	s.Positive(dashboard.Disk.TotalBytes)
+	s.Positive(dashboard.Disk.FreeBytes)
+	s.LessOrEqual(dashboard.Disk.FreeBytes, dashboard.Disk.TotalBytes)
+}
+
+// The kinds group the live files by extension first and sniffed type second, largest first. An empty kind comes last.
+// Folders, files in the trash and other users' files stay out.
+func (s *FileServiceTestSuite) TestGetDashboard_GroupsKinds() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	s.seedFileWith(alice, "clip.MOV", "application/octet-stream", 500, 0)
+	s.seedFileWith(alice, "clip.mkv", "video/webm", 300, 0)
+	s.seedFileWith(alice, "photo.heic", "application/octet-stream", 200, 0)
+	s.seedFileWith(alice, "scan", "image/png", 50, 0)
+	s.seedFileWith(alice, "backup.tar.gz", "application/x-gzip", 100, 0)
+	s.seedFileWith(alice, "report.docx", "application/zip", 40, 0)
+	s.seedFileWith(alice, ".env", "text/plain; charset=utf-8", 5, 0)
+	s.seedFileWith(alice, "blob.bin", "application/octet-stream", 10, 0)
+	s.seedFileWith(alice, "silence.wav", "audio/wave", 0, 0)
+	trashed := s.seedFileWith(alice, "old.mp3", "audio/mpeg", 1000, 0)
+	s.seedFileWith(bob, "bob.mp3", "audio/mpeg", 1000, 0)
+	s.createFolder(alice, 0, "Music")
+	s.Require().NoError(svc.Trash(context.Background(), alice, []int64{trashed}))
+
+	dashboard, err := svc.GetDashboard(context.Background(), alice)
+
+	s.Require().NoError(err)
+	s.Equal([]*file.KindTotal{
+		{Kind: utils.KindVideos, Files: 2, SizeBytes: 800},
+		{Kind: utils.KindPictures, Files: 2, SizeBytes: 250},
+		{Kind: utils.KindArchives, Files: 1, SizeBytes: 100},
+		{Kind: utils.KindDocuments, Files: 2, SizeBytes: 45},
+		{Kind: utils.KindOther, Files: 1, SizeBytes: 10},
+		{Kind: utils.KindAudio, Files: 1, SizeBytes: 0},
+	}, dashboard.Kinds)
+}
+
+// A user with no items gets zeros and an empty kinds list, not null.
+func (s *FileServiceTestSuite) TestGetDashboard_Empty() {
+	dashboard, err := s.TC.Services.FileService.GetDashboard(context.Background(), s.seedUser())
+
+	s.Require().NoError(err)
+	s.Equal(file.ItemTotals{}, dashboard.Files)
+	s.Equal(file.ItemTotals{}, dashboard.Trash)
+	s.NotNil(dashboard.Kinds)
+	s.Empty(dashboard.Kinds)
+}
+
 // Hidden favorites show only with ShowHidden. Like the file list, the check looks at the item only, so an item in a
 // hidden folder still shows.
 func (s *FileServiceTestSuite) TestListFavorites_HiddenOnlyWithToggle() {

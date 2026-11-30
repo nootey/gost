@@ -17,11 +17,10 @@ interface NavLink {
 }
 
 const NAV_LINKS: NavLink[] = [
+    { name: "dash", label: "Dash", icon: "pi pi-chart-bar" },
     { name: "dashboard", label: "Files", icon: "pi pi-folder" },
     { name: "recents", label: "Recent", icon: "pi pi-clock" },
     { name: "favorites", label: "Favorites", icon: "pi pi-star" },
-    { name: "activity", label: "Activity", icon: "pi pi-history" },
-    { name: "trash", label: "Trash", icon: "pi pi-trash" },
 ];
 
 const authStore = useAuthStore();
@@ -46,7 +45,10 @@ const downloadsLabel = computed<string>(() =>
 );
 
 const menuItems: MenuItem[] = [
-    { label: "Settings", icon: "pi pi-cog", command: openSettings },
+    { label: "Activity", icon: "pi pi-history", command: () => openPage("activity") },
+    { label: "Trash", icon: "pi pi-trash", command: () => openPage("trash") },
+    { separator: true },
+    { label: "Settings", icon: "pi pi-cog", command: () => openPage("settings") },
     { label: "Sign out", icon: "pi pi-sign-out", command: signOut },
 ];
 
@@ -64,8 +66,8 @@ function toggleMenu(event: Event): void {
     menuRef.value?.toggle(event);
 }
 
-async function openSettings(): Promise<void> {
-    await router.push({ name: "settings" });
+async function openPage(name: string): Promise<void> {
+    await router.push({ name });
 }
 
 function signOut(): void {

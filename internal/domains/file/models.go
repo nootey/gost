@@ -151,6 +151,36 @@ type RecentList struct {
 	Files []*RecentFile `json:"files"`
 }
 
+// Dashboard is the user's storage at a glance: the disk the files live on, the live items, the trash, and the live
+// files by kind, largest first.
+type Dashboard struct {
+	Disk  Disk         `json:"disk"`
+	Files ItemTotals   `json:"files"`
+	Trash ItemTotals   `json:"trash"`
+	Kinds []*KindTotal `json:"kinds"`
+}
+
+// Disk is the size of the disk that holds the upload dir and the bytes still free on it. Other data on the disk, such
+// as thumbnails and other users' files, takes space too.
+type Disk struct {
+	TotalBytes int64 `json:"total_bytes"`
+	FreeBytes  int64 `json:"free_bytes"`
+}
+
+// ItemTotals counts folders and files and adds up the file sizes.
+type ItemTotals struct {
+	Folders   int64 `json:"folders"`
+	Files     int64 `json:"files"`
+	SizeBytes int64 `json:"size_bytes"`
+}
+
+// KindTotal counts the user's live files of one kind and adds up their sizes.
+type KindTotal struct {
+	Kind      utils.FileKind `json:"kind"`
+	Files     int64          `json:"files"`
+	SizeBytes int64          `json:"size_bytes"`
+}
+
 // TrashedFile is an item the user deleted. ParentID is the folder it was in.
 type TrashedFile struct {
 	File

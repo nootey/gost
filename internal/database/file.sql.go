@@ -282,6 +282,49 @@ func (q *Queries) GetFile(ctx context.Context, arg GetFileParams) (File, error) 
 	return i, err
 }
 
+const getItemTotals = `-- name: GetItemTotals :one
+SELECT
+    COUNT(*) FILTER (WHERE f.trashed_at IS NULL AND f.storage_key IS NULL)::bigint AS folders,
+    COUNT(*) FILTER (WHERE f.trashed_at IS NULL AND f.storage_key IS NOT NULL)::bigint AS files,
+    COALESCE(SUM(f.size_bytes) FILTER (WHERE f.trashed_at IS NULL), 0)::bigint AS size_bytes,
+    COUNT(*) FILTER (WHERE f.trashed_at IS NOT NULL AND f.storage_key IS NULL)::bigint AS trash_folders,
+    COUNT(*) FILTER (WHERE f.trashed_at IS NOT NULL AND f.storage_key IS NOT NULL)::bigint AS trash_files,
+    COALESCE(SUM(f.size_bytes) FILTER (WHERE f.trashed_at IS NOT NULL), 0)::bigint AS trash_size_bytes
+FROM files f
+WHERE f.user_id = $1
+  AND NOT EXISTS (
+    SELECT 1 FROM files r
+    WHERE r.id = f.trash_root_id
+      AND r.purge_requested_at IS NOT NULL
+  )
+`
+
+type GetItemTotalsRow struct {
+	Folders        int64 `json:"folders"`
+	Files          int64 `json:"files"`
+	SizeBytes      int64 `json:"size_bytes"`
+	TrashFolders   int64 `json:"trash_folders"`
+	TrashFiles     int64 `json:"trash_files"`
+	TrashSizeBytes int64 `json:"trash_size_bytes"`
+}
+
+// Counts the user's folders and files and adds up the file sizes, once for the live items and once for the trash. A
+// folder has size 0. Hidden items count. A group marked for a permanent delete is left out, like in the trash view.
+// Rows the trash job has not marked yet still count as live.
+func (q *Queries) GetItemTotals(ctx context.Context, userID int64) (GetItemTotalsRow, error) {
+	row := q.db.QueryRowContext(ctx, getItemTotals, userID)
+	var i GetItemTotalsRow
+	err := row.Scan(
+		&i.Folders,
+		&i.Files,
+		&i.SizeBytes,
+		&i.TrashFolders,
+		&i.TrashFiles,
+		&i.TrashSizeBytes,
+	)
+	return i, err
+}
+
 const hasStoredFiles = `-- name: HasStoredFiles :one
 SELECT EXISTS (SELECT 1 FROM files WHERE storage_key IS NOT NULL)
 `
@@ -632,6 +675,57 @@ func (q *Queries) ListGroupFolders(ctx context.Context, arg ListGroupFoldersPara
 			return nil, err
 		}
 		items = append(items, id)
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return items, nil
+}
+
+const listKindTotals = `-- name: ListKindTotals :many
+SELECT
+    COALESCE(lower(substring(name FROM '^.+\.([^.]+)$')), '')::text AS extension,
+    split_part(content_type, ';', 1)::text AS media_type,
+    COUNT(*)::bigint AS files,
+    SUM(size_bytes)::bigint AS size_bytes
+FROM files
+WHERE user_id = $1
+  AND storage_key IS NOT NULL
+  AND trashed_at IS NULL
+GROUP BY 1, 2
+`
+
+type ListKindTotalsRow struct {
+	Extension string `json:"extension"`
+	MediaType string `json:"media_type"`
+	Files     int64  `json:"files"`
+	SizeBytes int64  `json:"size_bytes"`
+}
+
+// Counts the user's live files and adds up their sizes by extension and sniffed type, so the service can sort them
+// into kinds. The extension is lowercase without the dot, and empty for a name with none: a dot file such as .env, or
+// a name that ends in a dot. Hidden files count.
+func (q *Queries) ListKindTotals(ctx context.Context, userID int64) ([]ListKindTotalsRow, error) {
+	rows, err := q.db.QueryContext(ctx, listKindTotals, userID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	var items []ListKindTotalsRow
+	for rows.Next() {
+		var i ListKindTotalsRow
+		if err := rows.Scan(
+			&i.Extension,
+			&i.MediaType,
+			&i.Files,
+			&i.SizeBytes,
+		); err != nil {
+			return nil, err
+		}
+		items = append(items, i)
 	}
 	if err := rows.Close(); err != nil {
 		return nil, err
