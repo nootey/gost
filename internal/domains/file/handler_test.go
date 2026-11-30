@@ -1189,6 +1189,12 @@ func (suite *FileHandlerTestSuite) TestGetDashboard_Success() {
 				{Kind: utils.KindVideos, Files: 1, SizeBytes: 250},
 				{Kind: utils.KindDocuments, Files: 2, SizeBytes: 50},
 			},
+			Largest: []*file.LargestFile{
+				{
+					File: file.File{ID: 7, Name: "film.mp4", ContentType: "video/mp4", SizeBytes: 250},
+					Path: []string{"Videos"},
+				},
+			},
 		}, nil).
 		Once()
 
@@ -1202,6 +1208,13 @@ func (suite *FileHandlerTestSuite) TestGetDashboard_Success() {
 		"kinds": [
 			{"kind": "videos", "files": 1, "size_bytes": 250},
 			{"kind": "documents", "files": 2, "size_bytes": 50}
+		],
+		"largest": [
+			{
+				"id": 7, "parent_id": null, "is_folder": false, "name": "film.mp4", "content_type": "video/mp4",
+				"size_bytes": 250, "created_at": "0001-01-01T00:00:00Z", "updated_at": "0001-01-01T00:00:00Z",
+				"is_copying": false, "is_favorite": false, "is_hidden": false, "path": ["Videos"]
+			}
 		]
 	}`, w.Body.String())
 }

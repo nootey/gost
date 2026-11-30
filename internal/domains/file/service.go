@@ -82,6 +82,9 @@ const downloadListSize = 50
 // recentListSize is the files the recents page shows.
 const recentListSize = 10
 
+// largestListSize is the largest files the dashboard shows.
+const largestListSize = 10
+
 // thumbnailEdge is the long edge of a thumbnail in pixels. It is sharp in the list's icon box on a 2x screen, with room
 // for a bigger view later.
 const thumbnailEdge = 256
@@ -680,8 +683,8 @@ func (s *FileService) ListRecents(ctx context.Context, userID int64) ([]*RecentF
 	return list, nil
 }
 
-// GetDashboard reads the user's storage at a glance. The two queries run apart, so a change between them can make the
-// kinds miss it for one load.
+// GetDashboard reads the user's storage at a glance. The queries run apart, so a change between them can make the
+// kinds or the largest files miss it for one load.
 func (s *FileService) GetDashboard(ctx context.Context, userID int64) (*Dashboard, error) {
 	total, free, err := utils.DiskSpace(s.cfg.Dir)
 	if err != nil {
@@ -716,11 +719,30 @@ func (s *FileService) GetDashboard(ctx context.Context, userID int64) (*Dashboar
 		return cmp.Or(cmp.Compare(b.SizeBytes, a.SizeBytes), cmp.Compare(b.Files, a.Files), cmp.Compare(a.Kind, b.Kind))
 	})
 
+	largestRows, err := s.queries.ListLargestFiles(ctx, database.ListLargestFilesParams{UserID: userID, RowLimit: largestListSize})
+	if err != nil {
+		return nil, err
+	}
+	paths, err := s.folderPaths(ctx, userID, largestRows)
+	if err != nil {
+		return nil, err
+	}
+	largest := make([]*LargestFile, len(largestRows))
+	files := make([]*File, len(largestRows))
+	for i, row := range largestRows {
+		largest[i] = &LargestFile{File: *toFileModel(row), Path: paths[row.ParentID.Int64]}
+		files[i] = &largest[i].File
+	}
+	if err := s.markFavorites(ctx, userID, files); err != nil {
+		return nil, err
+	}
+
 	return &Dashboard{
-		Disk:  Disk{TotalBytes: total, FreeBytes: free},
-		Files: ItemTotals{Folders: totals.Folders, Files: totals.Files, SizeBytes: totals.SizeBytes},
-		Trash: ItemTotals{Folders: totals.TrashFolders, Files: totals.TrashFiles, SizeBytes: totals.TrashSizeBytes},
-		Kinds: kinds,
+		Disk:    Disk{TotalBytes: total, FreeBytes: free},
+		Files:   ItemTotals{Folders: totals.Folders, Files: totals.Files, SizeBytes: totals.SizeBytes},
+		Trash:   ItemTotals{Folders: totals.TrashFolders, Files: totals.TrashFiles, SizeBytes: totals.TrashSizeBytes},
+		Kinds:   kinds,
+		Largest: largest,
 	}, nil
 }
 

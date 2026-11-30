@@ -89,6 +89,9 @@ type Querier interface {
 	// into kinds. The extension is lowercase without the dot, and empty for a name with none: a dot file such as .env, or
 	// a name that ends in a dot. Hidden files count.
 	ListKindTotals(ctx context.Context, userID int64) ([]ListKindTotalsRow, error)
+	// The user's largest live files, from all folders. Folders, empty files and hidden files stay out. Like the recents,
+	// the hidden check looks at the file only.
+	ListLargestFiles(ctx context.Context, arg ListLargestFilesParams) ([]File, error)
 	// The live items in ids, without locks. A zip request checks them, and the zip job reads them again when it starts.
 	ListLiveItems(ctx context.Context, arg ListLiveItemsParams) ([]File, error)
 	ListNamesByParentAndPrefix(ctx context.Context, arg ListNamesByParentAndPrefixParams) ([]string, error)

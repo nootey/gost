@@ -151,13 +151,21 @@ type RecentList struct {
 	Files []*RecentFile `json:"files"`
 }
 
-// Dashboard is the user's storage at a glance: the disk the files live on, the live items, the trash, and the live
-// files by kind, largest first.
+// LargestFile is one of the user's largest files. Path names the folders from the root down to the file's folder. A
+// file in the root has an empty Path.
+type LargestFile struct {
+	File
+	Path []string `json:"path"`
+}
+
+// Dashboard is the user's storage at a glance: the disk the files live on, the live items, the trash, the live files
+// by kind, and the largest files. Kinds and files come largest first.
 type Dashboard struct {
-	Disk  Disk         `json:"disk"`
-	Files ItemTotals   `json:"files"`
-	Trash ItemTotals   `json:"trash"`
-	Kinds []*KindTotal `json:"kinds"`
+	Disk    Disk           `json:"disk"`
+	Files   ItemTotals     `json:"files"`
+	Trash   ItemTotals     `json:"trash"`
+	Kinds   []*KindTotal   `json:"kinds"`
+	Largest []*LargestFile `json:"largest"`
 }
 
 // Disk is the size of the disk that holds the upload dir and the bytes still free on it. Other data on the disk, such
