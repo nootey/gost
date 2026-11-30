@@ -53,6 +53,7 @@ func (h *AuthHandler) Routes() chi.Router {
 	r.Group(func(r chi.Router) {
 		r.Use(h.authMiddleware.WebClientAuthentication)
 		r.Get("/me", h.GetMe)
+		r.Post("/change-password", h.ChangePassword)
 	})
 
 	return r
@@ -176,6 +177,38 @@ func (h *AuthHandler) ResetPassword(w http.ResponseWriter, r *http.Request) {
 	}
 
 	h.resp.Success(w, http.StatusOK, "Password updated. Please log in with your new password.")
+}
+
+func (h *AuthHandler) ChangePassword(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetUserID(r)
+	if !ok {
+		h.resp.Error(w, r, apperr.New(apperr.KindUnauthorized, "unauthenticated"))
+		return
+	}
+	cookie, err := r.Cookie(sessions.CookieName)
+	if err != nil {
+		h.resp.Error(w, r, apperr.New(apperr.KindUnauthorized, "unauthenticated"))
+		return
+	}
+
+	var req ChangePasswordRequest
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		h.resp.Error(w, r, errInvalidBody)
+		return
+	}
+
+	if err := h.service.ChangePassword(r.Context(), userID, req.CurrentPassword, req.Password, req.PasswordConfirmation); err != nil {
+		h.resp.Error(w, r, err)
+		return
+	}
+
+	if err := h.authMiddleware.RevokeOtherSessions(r.Context(), userID, cookie.Value); err != nil {
+		h.logger.Error("failed to revoke other sessions after password change", zap.Error(err))
+		h.resp.Success(w, http.StatusOK, "Password changed, but your other sessions could not be signed out.")
+		return
+	}
+
+	h.resp.Success(w, http.StatusOK, "Password changed. Your other sessions are signed out.")
 }
 
 func (h *AuthHandler) GetMe(w http.ResponseWriter, r *http.Request) {

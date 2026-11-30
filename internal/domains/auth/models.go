@@ -27,6 +27,12 @@ type ResetPasswordRequest struct {
 	PasswordConfirmation string `json:"password_confirmation"`
 }
 
+type ChangePasswordRequest struct {
+	CurrentPassword      string `json:"current_password"`
+	Password             string `json:"password"`
+	PasswordConfirmation string `json:"password_confirmation"`
+}
+
 type SignupResponse struct {
 	AllowSignup bool `json:"allow_signup"`
 }

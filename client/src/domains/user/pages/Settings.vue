@@ -16,6 +16,12 @@ const SETTINGS_LINKS: SettingsLink[] = [
         description: "How your file lists sort and show items. Each change saves at once.",
         icon: "pi pi-folder",
     },
+    {
+        name: "settings.account",
+        label: "Account",
+        description: "Your password. A change signs out your other devices.",
+        icon: "pi pi-user",
+    },
 ];
 
 const route = useRoute();

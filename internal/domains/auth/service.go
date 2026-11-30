@@ -20,6 +20,8 @@ var (
 	ErrEmailNotConfirmed  = apperr.New(apperr.KindForbidden, "please confirm your email address before logging in")
 	errInvalidCredentials = apperr.New(apperr.KindUnauthorized, "invalid credentials")
 	errSignupOff          = apperr.New(apperr.KindForbidden, "sign up is turned off")
+	// A wrong current password is a bad request, not a 401: the client logs out on a 401.
+	errWrongPassword = apperr.New(apperr.KindInvalid, "current password is incorrect")
 )
 
 type AuthServiceInterface interface {
@@ -32,6 +34,7 @@ type AuthServiceInterface interface {
 	ResendConfirmation(ctx context.Context, email string) error
 	RequestPasswordReset(ctx context.Context, email string) error
 	ResetPassword(ctx context.Context, tokenID, password, confirmation string) (int64, error)
+	ChangePassword(ctx context.Context, userID int64, currentPassword, password, confirmation string) error
 }
 
 var _ AuthServiceInterface = (*AuthService)(nil)
@@ -241,6 +244,37 @@ func (s *AuthService) ResetPassword(ctx context.Context, tokenID, password, conf
 	}
 
 	return userID, nil
+}
+
+func (s *AuthService) ChangePassword(ctx context.Context, userID int64, currentPassword, password, confirmation string) error {
+	if password != confirmation {
+		return apperr.New(apperr.KindInvalid, "passwords do not match")
+	}
+	if err := validatePasswordStrength(password); err != nil {
+		return err
+	}
+
+	dbUser, err := s.queries.GetUserByID(ctx, userID)
+	if err != nil {
+		if errors.Is(err, sql.ErrNoRows) {
+			return apperr.New(apperr.KindNotFound, "user not found")
+		}
+		return err
+	}
+
+	if err := bcrypt.CompareHashAndPassword([]byte(dbUser.Password), []byte(currentPassword)); err != nil {
+		return errWrongPassword
+	}
+
+	hashed, err := bcrypt.GenerateFromPassword([]byte(password), bcrypt.DefaultCost)
+	if err != nil {
+		return err
+	}
+
+	return s.queries.UpdateUserPassword(ctx, database.UpdateUserPasswordParams{
+		ID:       userID,
+		Password: string(hashed),
+	})
 }
 
 func (s *AuthService) issueConfirmation(ctx context.Context, userID int64, email, displayName string) error {

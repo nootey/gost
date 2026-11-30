@@ -47,6 +47,81 @@ func (_m *MockAuthServiceInterface) EXPECT() *MockAuthServiceInterface_Expecter 
 	return &MockAuthServiceInterface_Expecter{mock: &_m.Mock}
 }
 
+// ChangePassword provides a mock function for the type MockAuthServiceInterface
+func (_mock *MockAuthServiceInterface) ChangePassword(ctx context.Context, userID int64, currentPassword string, password string, confirmation string) error {
+	ret := _mock.Called(ctx, userID, currentPassword, password, confirmation)
+
+	if len(ret) == 0 {
+		panic("no return value specified for ChangePassword")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, string, string, string) error); ok {
+		r0 = returnFunc(ctx, userID, currentPassword, password, confirmation)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockAuthServiceInterface_ChangePassword_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'ChangePassword'
+type MockAuthServiceInterface_ChangePassword_Call struct {
+	*mock.Call
+}
+
+// ChangePassword is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID int64
+//   - currentPassword string
+//   - password string
+//   - confirmation string
+func (_e *MockAuthServiceInterface_Expecter) ChangePassword(ctx any, userID any, currentPassword any, password any, confirmation any) *MockAuthServiceInterface_ChangePassword_Call {
+	return &MockAuthServiceInterface_ChangePassword_Call{Call: _e.mock.On("ChangePassword", ctx, userID, currentPassword, password, confirmation)}
+}
+
+func (_c *MockAuthServiceInterface_ChangePassword_Call) Run(run func(ctx context.Context, userID int64, currentPassword string, password string, confirmation string)) *MockAuthServiceInterface_ChangePassword_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		var arg3 string
+		if args[3] != nil {
+			arg3 = args[3].(string)
+		}
+		var arg4 string
+		if args[4] != nil {
+			arg4 = args[4].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+			arg3,
+			arg4,
+		)
+	})
+	return _c
+}
+
+func (_c *MockAuthServiceInterface_ChangePassword_Call) Return(err error) *MockAuthServiceInterface_ChangePassword_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockAuthServiceInterface_ChangePassword_Call) RunAndReturn(run func(ctx context.Context, userID int64, currentPassword string, password string, confirmation string) error) *MockAuthServiceInterface_ChangePassword_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // ConfirmEmail provides a mock function for the type MockAuthServiceInterface
 func (_mock *MockAuthServiceInterface) ConfirmEmail(ctx context.Context, tokenID string) error {
 	ret := _mock.Called(ctx, tokenID)

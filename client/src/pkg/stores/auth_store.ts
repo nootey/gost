@@ -2,7 +2,7 @@ import { defineStore } from "pinia";
 import apiClient from "../api/api_client.ts";
 import { useSettingsStore } from "./settings_store.ts";
 import type { User } from "../../domains/user/models.ts";
-import type { AuthForm, SignupStatus } from "../../domains/auth/models.ts";
+import type { AuthForm, ChangePasswordForm, SignupStatus } from "../../domains/auth/models.ts";
 import router from "../router/router.ts";
 
 export const useAuthStore = defineStore("auth", {
@@ -48,6 +48,10 @@ export const useAuthStore = defineStore("auth", {
 
         async resetPassword(payload: { token: string; password: string; password_confirmation: string }) {
             return await apiClient.post(`${this.apiPrefix}/reset-password`, payload);
+        },
+
+        async changePassword(form: ChangePasswordForm) {
+            return await apiClient.post(`${this.apiPrefix}/change-password`, form);
         },
 
         async getAuthUser(set = true) {

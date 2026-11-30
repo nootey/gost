@@ -17,10 +17,19 @@ func NewMockAuthMiddlewareInterface(t interface {
 	mock.TestingT
 	Cleanup(func())
 }) *MockAuthMiddlewareInterface {
+	if helper, ok := t.(interface{ Helper() }); ok {
+		helper.Helper()
+	}
+
 	mock := &MockAuthMiddlewareInterface{}
 	mock.Mock.Test(t)
 
-	t.Cleanup(func() { mock.AssertExpectations(t) })
+	t.Cleanup(func() {
+		if helper, ok := t.(interface{ Helper() }); ok {
+			helper.Helper()
+		}
+		mock.AssertExpectations(t)
+	})
 
 	return mock
 }
@@ -51,7 +60,7 @@ type MockAuthMiddlewareInterface_ClearSessionCookie_Call struct {
 
 // ClearSessionCookie is a helper method to define mock.On call
 //   - w http.ResponseWriter
-func (_e *MockAuthMiddlewareInterface_Expecter) ClearSessionCookie(w interface{}) *MockAuthMiddlewareInterface_ClearSessionCookie_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) ClearSessionCookie(w any) *MockAuthMiddlewareInterface_ClearSessionCookie_Call {
 	return &MockAuthMiddlewareInterface_ClearSessionCookie_Call{Call: _e.mock.On("ClearSessionCookie", w)}
 }
 
@@ -119,7 +128,7 @@ type MockAuthMiddlewareInterface_CreateLoginSession_Call struct {
 //   - ctx context.Context
 //   - userID int64
 //   - rememberMe bool
-func (_e *MockAuthMiddlewareInterface_Expecter) CreateLoginSession(ctx interface{}, userID interface{}, rememberMe interface{}) *MockAuthMiddlewareInterface_CreateLoginSession_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) CreateLoginSession(ctx any, userID any, rememberMe any) *MockAuthMiddlewareInterface_CreateLoginSession_Call {
 	return &MockAuthMiddlewareInterface_CreateLoginSession_Call{Call: _e.mock.On("CreateLoginSession", ctx, userID, rememberMe)}
 }
 
@@ -181,7 +190,7 @@ type MockAuthMiddlewareInterface_DestroySession_Call struct {
 // DestroySession is a helper method to define mock.On call
 //   - ctx context.Context
 //   - sessionID string
-func (_e *MockAuthMiddlewareInterface_Expecter) DestroySession(ctx interface{}, sessionID interface{}) *MockAuthMiddlewareInterface_DestroySession_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) DestroySession(ctx any, sessionID any) *MockAuthMiddlewareInterface_DestroySession_Call {
 	return &MockAuthMiddlewareInterface_DestroySession_Call{Call: _e.mock.On("DestroySession", ctx, sessionID)}
 }
 
@@ -238,7 +247,7 @@ type MockAuthMiddlewareInterface_RevokeAllSessions_Call struct {
 // RevokeAllSessions is a helper method to define mock.On call
 //   - ctx context.Context
 //   - userID int64
-func (_e *MockAuthMiddlewareInterface_Expecter) RevokeAllSessions(ctx interface{}, userID interface{}) *MockAuthMiddlewareInterface_RevokeAllSessions_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) RevokeAllSessions(ctx any, userID any) *MockAuthMiddlewareInterface_RevokeAllSessions_Call {
 	return &MockAuthMiddlewareInterface_RevokeAllSessions_Call{Call: _e.mock.On("RevokeAllSessions", ctx, userID)}
 }
 
@@ -270,6 +279,69 @@ func (_c *MockAuthMiddlewareInterface_RevokeAllSessions_Call) RunAndReturn(run f
 	return _c
 }
 
+// RevokeOtherSessions provides a mock function for the type MockAuthMiddlewareInterface
+func (_mock *MockAuthMiddlewareInterface) RevokeOtherSessions(ctx context.Context, userID int64, keepID string) error {
+	ret := _mock.Called(ctx, userID, keepID)
+
+	if len(ret) == 0 {
+		panic("no return value specified for RevokeOtherSessions")
+	}
+
+	var r0 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, string) error); ok {
+		r0 = returnFunc(ctx, userID, keepID)
+	} else {
+		r0 = ret.Error(0)
+	}
+	return r0
+}
+
+// MockAuthMiddlewareInterface_RevokeOtherSessions_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'RevokeOtherSessions'
+type MockAuthMiddlewareInterface_RevokeOtherSessions_Call struct {
+	*mock.Call
+}
+
+// RevokeOtherSessions is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID int64
+//   - keepID string
+func (_e *MockAuthMiddlewareInterface_Expecter) RevokeOtherSessions(ctx any, userID any, keepID any) *MockAuthMiddlewareInterface_RevokeOtherSessions_Call {
+	return &MockAuthMiddlewareInterface_RevokeOtherSessions_Call{Call: _e.mock.On("RevokeOtherSessions", ctx, userID, keepID)}
+}
+
+func (_c *MockAuthMiddlewareInterface_RevokeOtherSessions_Call) Run(run func(ctx context.Context, userID int64, keepID string)) *MockAuthMiddlewareInterface_RevokeOtherSessions_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 string
+		if args[2] != nil {
+			arg2 = args[2].(string)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockAuthMiddlewareInterface_RevokeOtherSessions_Call) Return(err error) *MockAuthMiddlewareInterface_RevokeOtherSessions_Call {
+	_c.Call.Return(err)
+	return _c
+}
+
+func (_c *MockAuthMiddlewareInterface_RevokeOtherSessions_Call) RunAndReturn(run func(ctx context.Context, userID int64, keepID string) error) *MockAuthMiddlewareInterface_RevokeOtherSessions_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // SetSessionCookie provides a mock function for the type MockAuthMiddlewareInterface
 func (_mock *MockAuthMiddlewareInterface) SetSessionCookie(w http.ResponseWriter, id string, maxAge int) {
 	_mock.Called(w, id, maxAge)
@@ -285,7 +357,7 @@ type MockAuthMiddlewareInterface_SetSessionCookie_Call struct {
 //   - w http.ResponseWriter
 //   - id string
 //   - maxAge int
-func (_e *MockAuthMiddlewareInterface_Expecter) SetSessionCookie(w interface{}, id interface{}, maxAge interface{}) *MockAuthMiddlewareInterface_SetSessionCookie_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) SetSessionCookie(w any, id any, maxAge any) *MockAuthMiddlewareInterface_SetSessionCookie_Call {
 	return &MockAuthMiddlewareInterface_SetSessionCookie_Call{Call: _e.mock.On("SetSessionCookie", w, id, maxAge)}
 }
 
@@ -348,7 +420,7 @@ type MockAuthMiddlewareInterface_WebClientAuthentication_Call struct {
 
 // WebClientAuthentication is a helper method to define mock.On call
 //   - next http.Handler
-func (_e *MockAuthMiddlewareInterface_Expecter) WebClientAuthentication(next interface{}) *MockAuthMiddlewareInterface_WebClientAuthentication_Call {
+func (_e *MockAuthMiddlewareInterface_Expecter) WebClientAuthentication(next any) *MockAuthMiddlewareInterface_WebClientAuthentication_Call {
 	return &MockAuthMiddlewareInterface_WebClientAuthentication_Call{Call: _e.mock.On("WebClientAuthentication", next)}
 }
 
