@@ -9,3 +9,9 @@ export interface AuthForm {
 export interface SignupStatus {
     allow_signup: boolean;
 }
+
+export interface ChangePasswordForm {
+    current_password: string;
+    password: string;
+    password_confirmation: string;
+}

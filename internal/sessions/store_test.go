@@ -130,3 +130,50 @@ func (suite *StoreTestSuite) TestDeleteAllForUser() {
 func (suite *StoreTestSuite) TestDeleteAllForUserNoSessionsIsNoOp() {
 	suite.NoError(suite.store.DeleteAllForUser(suite.ctx, 12345))
 }
+
+func (suite *StoreTestSuite) TestCreateIndexTTLOnlyGrows() {
+	_, err := suite.store.Create(suite.ctx, 42, true)
+	suite.Require().NoError(err)
+	_, err = suite.store.Create(suite.ctx, 42, false)
+	suite.Require().NoError(err)
+
+	suite.Equal(720*time.Hour, suite.mr.TTL("user:sessions:42"))
+}
+
+func (suite *StoreTestSuite) TestDeleteOthersForUser() {
+	kept, err := suite.store.Create(suite.ctx, 42, false)
+	suite.Require().NoError(err)
+	first, err := suite.store.Create(suite.ctx, 42, true)
+	suite.Require().NoError(err)
+	second, err := suite.store.Create(suite.ctx, 42, false)
+	suite.Require().NoError(err)
+	other, err := suite.store.Create(suite.ctx, 99, false)
+	suite.Require().NoError(err)
+
+	suite.Require().NoError(suite.store.DeleteOthersForUser(suite.ctx, 42, kept))
+
+	for _, id := range []string{first, second} {
+		_, err = suite.store.Validate(suite.ctx, id)
+		suite.Require().ErrorIs(err, sessions.ErrNotFound)
+	}
+	for id, want := range map[string]int64{kept: 42, other: 99} {
+		userID, err := suite.store.Validate(suite.ctx, id)
+		suite.Require().NoError(err)
+		suite.Equal(want, userID)
+	}
+
+	// The kept session stays in the index, so a later revoke still finds it.
+	suite.Require().NoError(suite.store.DeleteAllForUser(suite.ctx, 42))
+	_, err = suite.store.Validate(suite.ctx, kept)
+	suite.ErrorIs(err, sessions.ErrNotFound)
+}
+
+func (suite *StoreTestSuite) TestDeleteOthersForUserOnlyKeptIsNoOp() {
+	kept, err := suite.store.Create(suite.ctx, 42, false)
+	suite.Require().NoError(err)
+
+	suite.Require().NoError(suite.store.DeleteOthersForUser(suite.ctx, 42, kept))
+
+	_, err = suite.store.Validate(suite.ctx, kept)
+	suite.NoError(err)
+}

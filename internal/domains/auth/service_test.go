@@ -14,6 +14,7 @@ import (
 
 	"github.com/stretchr/testify/suite"
 	"go.uber.org/zap"
+	"golang.org/x/crypto/bcrypt"
 )
 
 type AuthServiceTestSuite struct {
@@ -169,6 +170,57 @@ func (s *AuthServiceTestSuite) TestResetPassword_Rejections() {
 	// Unknown token is rejected.
 	_, err = svc.ResetPassword(ctx, "bogus-token", "newsecret1", "newsecret1")
 	s.Require().Error(err)
+}
+
+func (s *AuthServiceTestSuite) TestChangePassword_ChangesPassword() {
+	svc := s.TC.Services.AuthService
+	ctx := context.Background()
+
+	s.Require().NoError(svc.Register(ctx, "Jane", "jane@example.com", "oldsecret1"))
+	s.Require().NoError(svc.ConfirmEmail(ctx, s.tokenFrom(s.TC.Mailer.ConfirmationLink)))
+	u, err := svc.ValidateCredentials(ctx, "jane@example.com", "oldsecret1")
+	s.Require().NoError(err)
+
+	s.Require().NoError(svc.ChangePassword(ctx, u.ID, "oldsecret1", "newsecret1", "newsecret1"))
+
+	_, err = svc.ValidateCredentials(ctx, "jane@example.com", "oldsecret1")
+	s.Require().Error(err)
+	_, err = svc.ValidateCredentials(ctx, "jane@example.com", "newsecret1")
+	s.Require().NoError(err)
+}
+
+func (s *AuthServiceTestSuite) TestChangePassword_Rejections() {
+	svc := s.TC.Services.AuthService
+	ctx := context.Background()
+
+	u, err := svc.CreateUser(ctx, "Jane", "jane@example.com", "oldsecret1")
+	s.Require().NoError(err)
+
+	cases := []struct {
+		label        string
+		current      string
+		password     string
+		confirmation string
+		kind         apperr.Kind
+		message      string
+	}{
+		{"mismatch", "oldsecret1", "newsecret1", "different1", apperr.KindInvalid, "passwords do not match"},
+		{"too short", "oldsecret1", "short", "short", apperr.KindValidation, "password must be at least 8 characters"},
+		{"wrong current", "wrongsecret", "newsecret1", "newsecret1", apperr.KindInvalid, "current password is incorrect"},
+	}
+	for _, tc := range cases {
+		err := svc.ChangePassword(ctx, u.ID, tc.current, tc.password, tc.confirmation)
+
+		var appErr *apperr.Error
+		s.Require().ErrorAs(err, &appErr, tc.label)
+		s.Equal(tc.kind, appErr.Kind, tc.label)
+		s.Equal(tc.message, appErr.Message, tc.label)
+	}
+
+	// Nothing changed: the old password still matches.
+	dbUser, err := s.TC.Queries.GetUserByID(ctx, u.ID)
+	s.Require().NoError(err)
+	s.NoError(bcrypt.CompareHashAndPassword([]byte(dbUser.Password), []byte("oldsecret1")))
 }
 
 func (s *AuthServiceTestSuite) TestValidateCredentials_WrongPassword() {

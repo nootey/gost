@@ -49,9 +49,11 @@ func (s *Store) Create(ctx context.Context, userID int64, rememberMe bool) (stri
 		"created_at": time.Now().Unix(),
 	})
 	pipe.Expire(ctx, key(id), ttl)
-	// Index by user so all of a user's sessions can be revoked at once.
+	// Index by user so all of a user's sessions can be revoked at once. The index TTL only grows: a short session must
+	// not expire it before a remember-me one.
 	pipe.SAdd(ctx, userKey(userID), id)
-	pipe.Expire(ctx, userKey(userID), ttl)
+	pipe.ExpireNX(ctx, userKey(userID), ttl)
+	pipe.ExpireGT(ctx, userKey(userID), ttl)
 	if _, err := pipe.Exec(ctx); err != nil {
 		return "", fmt.Errorf("failed to store session: %w", err)
 	}
@@ -109,6 +111,26 @@ func (s *Store) DeleteAllForUser(ctx context.Context, userID int64) error {
 		pipe.Del(ctx, key(id))
 	}
 	pipe.Del(ctx, userKey(userID))
+	if _, err := pipe.Exec(ctx); err != nil {
+		return fmt.Errorf("failed to delete user sessions: %w", err)
+	}
+	return nil
+}
+
+func (s *Store) DeleteOthersForUser(ctx context.Context, userID int64, keepID string) error {
+	ids, err := s.rdb.SMembers(ctx, userKey(userID)).Result()
+	if err != nil {
+		return fmt.Errorf("failed to read user sessions: %w", err)
+	}
+
+	pipe := s.rdb.TxPipeline()
+	for _, id := range ids {
+		if id == keepID {
+			continue
+		}
+		pipe.Del(ctx, key(id))
+		pipe.SRem(ctx, userKey(userID), id)
+	}
 	if _, err := pipe.Exec(ctx); err != nil {
 		return fmt.Errorf("failed to delete user sessions: %w", err)
 	}

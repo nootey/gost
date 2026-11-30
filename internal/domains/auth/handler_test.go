@@ -3,10 +3,12 @@ package auth_test
 import (
 	"bytes"
 	"encoding/json"
+	"errors"
 	"gost/internal/apperr"
 	"gost/internal/domains/auth"
 	"gost/internal/domains/user"
 	"gost/internal/middleware"
+	"gost/internal/sessions"
 	"gost/mocks"
 	"net/http"
 	"net/http/httptest"
@@ -243,4 +245,77 @@ func (suite *AuthHandlerTestSuite) TestGetMe() {
 
 	suite.Equal(http.StatusOK, w.Code)
 	suite.JSONEq(`{"id":7,"email":"jane@example.com","display_name":"Jane","permissions":["manage_users"]}`, w.Body.String())
+}
+
+func (suite *AuthHandlerTestSuite) changePassword(body auth.ChangePasswordRequest) *httptest.ResponseRecorder {
+	var buf bytes.Buffer
+	suite.Require().NoError(json.NewEncoder(&buf).Encode(body))
+	req := httptest.NewRequest(http.MethodPost, "/auth/change-password", &buf)
+	req = req.WithContext(middleware.WithUserID(req.Context(), 7))
+	req.AddCookie(&http.Cookie{Name: sessions.CookieName, Value: "sess-id"})
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+	return w
+}
+
+var changePasswordBody = auth.ChangePasswordRequest{
+	CurrentPassword:      "oldsecret1",
+	Password:             "newsecret1",
+	PasswordConfirmation: "newsecret1",
+}
+
+func (suite *AuthHandlerTestSuite) TestChangePassword_KeepsCurrentSession() {
+	suite.mockService.EXPECT().
+		ChangePassword(mock.Anything, int64(7), "oldsecret1", "newsecret1", "newsecret1").
+		Return(nil).
+		Once()
+	suite.mockMiddleware.EXPECT().
+		RevokeOtherSessions(mock.Anything, int64(7), "sess-id").
+		Return(nil).
+		Once()
+
+	w := suite.changePassword(changePasswordBody)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.Contains(w.Body.String(), "Your other sessions are signed out.")
+	suite.Empty(w.Result().Cookies())
+}
+
+func (suite *AuthHandlerTestSuite) TestChangePassword_RevokeFails() {
+	suite.mockService.EXPECT().
+		ChangePassword(mock.Anything, int64(7), "oldsecret1", "newsecret1", "newsecret1").
+		Return(nil).
+		Once()
+	suite.mockMiddleware.EXPECT().
+		RevokeOtherSessions(mock.Anything, int64(7), "sess-id").
+		Return(errors.New("redis down")).
+		Once()
+
+	w := suite.changePassword(changePasswordBody)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.Contains(w.Body.String(), "could not be signed out")
+	suite.NotContains(w.Body.String(), "redis")
+}
+
+// A rejected change signs nothing out: the mock fails on any RevokeOtherSessions call.
+func (suite *AuthHandlerTestSuite) TestChangePassword_WrongCurrentPassword() {
+	suite.mockService.EXPECT().
+		ChangePassword(mock.Anything, int64(7), "oldsecret1", "newsecret1", "newsecret1").
+		Return(apperr.New(apperr.KindInvalid, "current password is incorrect")).
+		Once()
+
+	w := suite.changePassword(changePasswordBody)
+
+	suite.Equal(http.StatusBadRequest, w.Code)
+	suite.Contains(w.Body.String(), "current password is incorrect")
+}
+
+func (suite *AuthHandlerTestSuite) TestChangePassword_NoCookie() {
+	req := httptest.NewRequest(http.MethodPost, "/auth/change-password", nil)
+	req = req.WithContext(middleware.WithUserID(req.Context(), 7))
+	w := httptest.NewRecorder()
+	suite.router.ServeHTTP(w, req)
+
+	suite.Equal(http.StatusUnauthorized, w.Code)
 }

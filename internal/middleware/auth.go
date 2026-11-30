@@ -20,6 +20,7 @@ type AuthMiddlewareInterface interface {
 	CreateLoginSession(ctx context.Context, userID int64, rememberMe bool) (id string, maxAge int, err error)
 	DestroySession(ctx context.Context, sessionID string) error
 	RevokeAllSessions(ctx context.Context, userID int64) error
+	RevokeOtherSessions(ctx context.Context, userID int64, keepID string) error
 	SetSessionCookie(w http.ResponseWriter, id string, maxAge int)
 	ClearSessionCookie(w http.ResponseWriter)
 }
@@ -76,6 +77,10 @@ func (m *AuthMiddleware) DestroySession(ctx context.Context, sessionID string) e
 
 func (m *AuthMiddleware) RevokeAllSessions(ctx context.Context, userID int64) error {
 	return m.store.DeleteAllForUser(ctx, userID)
+}
+
+func (m *AuthMiddleware) RevokeOtherSessions(ctx context.Context, userID int64, keepID string) error {
+	return m.store.DeleteOthersForUser(ctx, userID, keepID)
 }
 
 func (m *AuthMiddleware) SetSessionCookie(w http.ResponseWriter, id string, maxAge int) {

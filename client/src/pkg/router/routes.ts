@@ -9,6 +9,7 @@ import Activity from "../../domains/file/pages/Activity.vue";
 import Settings from "../../domains/user/pages/Settings.vue";
 import Users from "../../domains/user/pages/Users.vue";
 import FilesSettings from "../../domains/user/pages/settings/FilesSettings.vue";
+import AccountSettings from "../../domains/user/pages/settings/AccountSettings.vue";
 import Login from "../../domains/auth/pages/Login.vue";
 import SignUp from "../../domains/auth/pages/SignUp.vue";
 import ForgotPassword from "../../domains/auth/pages/ForgotPassword.vue";
@@ -79,6 +80,7 @@ const routes: RouteRecordRaw[] = [
         children: [
             { path: "", name: "settings", redirect: { name: "settings.files" } },
             { path: "files", name: "settings.files", component: FilesSettings },
+            { path: "account", name: "settings.account", component: AccountSettings },
         ],
     },
     {
