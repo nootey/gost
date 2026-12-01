@@ -127,6 +127,12 @@ export const useFileStore = defineStore("file", {
             return apiClient.url(`${this.apiPrefix}/${id}/thumbnail`);
         },
 
+        // A big copy of a picture that the browser cannot show, such as HEIC, for the viewer. The server makes it on the
+        // first request and keeps it.
+        previewUrl(id: number): string {
+            return apiClient.url(`${this.apiPrefix}/${id}/preview`);
+        },
+
         // The answer comes once the zip job is in place. The download store waits for the zip.
         async requestZip(form: ItemsForm): Promise<DownloadResponse> {
             const response = await apiClient.post<DownloadResponse>(this.downloadPrefix, form);

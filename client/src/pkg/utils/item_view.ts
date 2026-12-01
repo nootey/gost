@@ -25,6 +25,8 @@ const VIEW_BY_TYPE: Record<string, ViewKind> = {
     "image/gif": "picture",
     "image/webp": "picture",
     "image/bmp": "picture",
+    "image/avif": "picture",
+    "image/heic": "picture",
     "video/mp4": "video",
     "video/webm": "video",
     "application/pdf": "pdf",
@@ -32,6 +34,10 @@ const VIEW_BY_TYPE: Record<string, ViewKind> = {
     "text/html": "text",
     "text/xml": "text",
 };
+
+// The pictures that the browser cannot show, so the viewer shows the server's preview. The server's previewTypes uses the
+// same list.
+const PREVIEW_TYPES = new Set<string>(["image/heic"]);
 
 // viewKind says how the file viewer shows the item, or null if it does not open there. A copying file has no bytes yet.
 export function viewKind(item: StoredFile): ViewKind | null {
@@ -42,6 +48,11 @@ export function viewKind(item: StoredFile): ViewKind | null {
 // isPicture says if the item is a picture, which has a thumbnail and zooms in the viewer.
 export function isPicture(item: StoredFile): boolean {
     return viewKind(item) === "picture";
+}
+
+// needsPreview says if the viewer shows the server's preview of the item, not the file itself.
+export function needsPreview(item: StoredFile): boolean {
+    return PREVIEW_TYPES.has(vueHelper.mimeType(item.content_type));
 }
 
 // isViewable says if the item opens in the file viewer.

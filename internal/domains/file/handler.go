@@ -180,6 +180,11 @@ func (h *FileHandler) Thumbnail(w http.ResponseWriter, r *http.Request) {
 	h.serveContent(w, r, h.service.OpenThumbnail, false)
 }
 
+// Preview sends the big copy of a picture that the viewer shows, for a type the browser cannot show.
+func (h *FileHandler) Preview(w http.ResponseWriter, r *http.Request) {
+	h.serveContent(w, r, h.service.OpenPreview, false)
+}
+
 // DownloadZip sends a ready zip.
 func (h *FileHandler) DownloadZip(w http.ResponseWriter, r *http.Request) {
 	h.serveContent(w, r, h.service.OpenZip, false)

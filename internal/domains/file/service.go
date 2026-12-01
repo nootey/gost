@@ -94,16 +94,25 @@ const largestListSize = 10
 // for a bigger view later.
 const thumbnailEdge = 256
 
-// thumbnailMaxPixels caps the pictures that get a thumbnail. A decoded picture takes 2 to 8 bytes a pixel.
+// previewEdge is the long edge of a preview in pixels. It fills a 1440p screen; a 4K one scales it up a little.
+const previewEdge = 2560
+
+// thumbnailMaxPixels caps the pictures that get a thumbnail or a preview. A decoded picture takes 2 to 8 bytes a pixel.
 const thumbnailMaxPixels = 50_000_000
 
-// thumbnailSlots caps the thumbnails made at once, so a page full of new photos cannot take all memory or CPU.
+// thumbnailSlots caps the thumbnails and previews made at once, so a page full of new photos cannot take all memory or
+// CPU.
 const thumbnailSlots = 2
 
 // thumbnailTypes are the sniffed types that get a thumbnail. The client's isPicture uses the same list.
 var thumbnailTypes = map[string]bool{
 	"image/png": true, "image/jpeg": true, "image/gif": true, "image/webp": true, "image/bmp": true,
+	"image/heic": true, "image/avif": true,
 }
+
+// previewTypes are the pictures that the browser cannot show, so the viewer shows a preview. The client's needsPreview
+// uses the same list.
+var previewTypes = map[string]bool{"image/heic": true}
 
 var (
 	errEmptyFile      = apperr.New(apperr.KindValidation, "file is empty")
@@ -117,11 +126,21 @@ var (
 	errFolderDownload = apperr.New(apperr.KindValidation, "a folder downloads as a zip")
 	errNoBytes        = apperr.New(apperr.KindNotFound, "file not found on disk")
 	errNoThumbnail    = apperr.New(apperr.KindNotFound, "no thumbnail for this file")
+	errNoPreview      = apperr.New(apperr.KindNotFound, "no preview for this file")
 	errDownloadGone   = apperr.New(apperr.KindNotFound, "download not found")
 	errTooManyZips    = apperr.New(apperr.KindConflict, "wait for your other downloads to finish")
 	errZipNotReady    = apperr.New(apperr.KindConflict, "the zip is not ready yet")
 	// errZipRemoved stops a zip job whose download the user removed.
 	errZipRemoved = errors.New("the download was removed")
+)
+
+var (
+	thumbnails = scaledCopy{
+		dir: utils.ThumbDir, edge: thumbnailEdge, types: thumbnailTypes, name: "thumbnail", tag: "thumb", none: errNoThumbnail,
+	}
+	previews = scaledCopy{
+		dir: utils.PreviewDir, edge: previewEdge, types: previewTypes, name: "preview", tag: "preview", none: errNoPreview,
+	}
 )
 
 // copyingConflicts ends the message for an item that still copies (true), or that has a row under it that still
@@ -155,6 +174,7 @@ type FileServiceInterface interface {
 	GetDashboard(ctx context.Context, userID int64) (*Dashboard, error)
 	OpenFile(ctx context.Context, userID, id int64) (*FileContent, error)
 	OpenThumbnail(ctx context.Context, userID, id int64) (*FileContent, error)
+	OpenPreview(ctx context.Context, userID, id int64) (*FileContent, error)
 	RequestZip(ctx context.Context, userID int64, ids []int64) (*Download, error)
 	ListDownloads(ctx context.Context, userID int64) ([]*Download, error)
 	RemoveDownload(ctx context.Context, userID, id int64) error
@@ -176,7 +196,7 @@ type FileService struct {
 	cfg      config.UploadConfig
 	download config.DownloadConfig
 	logger   *zap.Logger
-	// thumbs holds one token for each thumbnail being made.
+	// thumbs holds one token for each thumbnail or preview being made.
 	thumbs chan struct{}
 }
 
@@ -842,65 +862,15 @@ func (s *FileService) OpenFile(ctx context.Context, userID, id int64) (*FileCont
 	}, nil
 }
 
-// OpenThumbnail opens the thumbnail of one live picture of the user. The first request makes it and keeps it under the
-// picture's storage key. The bytes under a key never change, so the thumbnail never goes stale. A file that is not a
-// picture, or one that is too big or does not decode, has no thumbnail.
+// OpenThumbnail opens the small copy of one live picture of the user that the file list shows.
 func (s *FileService) OpenThumbnail(ctx context.Context, userID, id int64) (*FileContent, error) {
-	dbFile, err := s.queries.GetFile(ctx, database.GetFileParams{ID: id, UserID: userID})
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, errItemNotFound
-	}
-	if err != nil {
-		return nil, err
-	}
-	mediaType, _, _ := strings.Cut(dbFile.ContentType, ";")
-	if !dbFile.StorageKey.Valid || dbFile.CopyRequestedAt.Valid || !thumbnailTypes[strings.TrimSpace(mediaType)] {
-		return nil, errNoThumbnail
-	}
+	return s.openScaledCopy(ctx, userID, id, thumbnails)
+}
 
-	key := dbFile.StorageKey.String
-	thumbDir := filepath.Join(s.cfg.Dir, utils.ThumbDir)
-	f, err := utils.OpenStoredFile(thumbDir, key)
-	// The thumbnail dir is made with the first thumbnail, so it can be missing too.
-	if errors.Is(err, utils.ErrNoStoredFile) || errors.Is(err, fs.ErrNotExist) {
-		// Make it once a slot is free. The deferred release frees the slot even if a decoder panics.
-		err = func() error {
-			select {
-			case s.thumbs <- struct{}{}:
-			case <-ctx.Done():
-				return ctx.Err()
-			}
-			defer func() { <-s.thumbs }()
-			return utils.MakeThumbnail(s.cfg.Dir, key, thumbnailEdge, thumbnailMaxPixels)
-		}()
-		if err == nil {
-			f, err = utils.OpenStoredFile(thumbDir, key)
-		}
-	}
-	if errors.Is(err, utils.ErrNoStoredFile) {
-		s.logger.Warn("a file has no bytes on disk", zap.Int64("user_id", userID), zap.Int64("file_id", id))
-		return nil, errNoBytes
-	}
-	if errors.Is(err, utils.ErrNoThumbnail) {
-		s.logger.Info("a picture has no thumbnail", zap.Int64("user_id", userID), zap.Int64("file_id", id), zap.Error(err))
-		return nil, errNoThumbnail
-	}
-	if err != nil {
-		return nil, err
-	}
-
-	contentType, err := utils.SniffStoredFile(thumbDir, key)
-	if err != nil {
-		_ = f.Close()
-		return nil, err
-	}
-	return &FileContent{
-		Name:        dbFile.Name,
-		ContentType: contentType,
-		ModTime:     dbFile.CreatedAt,
-		ETag:        `"` + key + `-thumb"`,
-		Content:     f,
-	}, nil
+// OpenPreview opens the big copy of one live picture of the user that the viewer shows, for a type the browser cannot
+// show, such as HEIC.
+func (s *FileService) OpenPreview(ctx context.Context, userID, id int64) (*FileContent, error) {
+	return s.openScaledCopy(ctx, userID, id, previews)
 }
 
 // RequestZip adds a zip download of the items and its build job. It is all or none, the same as Trash. It changes no
@@ -1687,7 +1657,7 @@ func (s *FileService) SweepUploads(ctx context.Context) error {
 }
 
 // SweepOrphans removes the files in the upload dir that no row points to, such as the bytes of an upload that never got its row.
-// It does the same in the thumbnail dir, where each name is the storage key of its picture.
+// It does the same in the thumbnail and preview dirs, where each name is the storage key of its picture.
 // If no row has bytes, it removes nothing, because the app can point at a new, empty database by mistake.
 func (s *FileService) SweepOrphans(ctx context.Context) error {
 	hasFiles, err := s.queries.HasStoredFiles(ctx)
@@ -1700,13 +1670,14 @@ func (s *FileService) SweepOrphans(ctx context.Context) error {
 	}
 
 	cutoff := time.Now().Add(-orphanGraceHours * time.Hour)
-	// The thumbnail dir is made with the first thumbnail, so it can be missing. The upload dir always exists.
+	// A copy dir is made with its first copy, so it can be missing. The upload dir always exists.
 	sweeps := []struct {
 		dir, what    string
 		mayBeMissing bool
 	}{
 		{s.cfg.Dir, "file", false},
-		{filepath.Join(s.cfg.Dir, utils.ThumbDir), "thumbnail", true},
+		{filepath.Join(s.cfg.Dir, thumbnails.dir), thumbnails.name, true},
+		{filepath.Join(s.cfg.Dir, previews.dir), previews.name, true},
 	}
 	for _, sweep := range sweeps {
 		err := utils.ListStoredFiles(sweep.dir, cutoff, orphanBatchSize, func(files []utils.StoredFile) error {
@@ -1765,6 +1736,67 @@ func (s *FileService) ListTrash(ctx context.Context, userID int64, q TrashQuery)
 	}
 
 	return &utils.Page[*TrashedFile]{Data: items, NextCursor: page.NextCursor}, nil
+}
+
+// openScaledCopy opens a scaled copy of one live picture of the user. The first request makes it and keeps it under the
+// picture's storage key. The bytes under a key never change, so the copy never goes stale. A file of a type the copy is
+// not for, or one that is too big or does not decode, has none.
+func (s *FileService) openScaledCopy(ctx context.Context, userID, id int64, sc scaledCopy) (*FileContent, error) {
+	dbFile, err := s.queries.GetFile(ctx, database.GetFileParams{ID: id, UserID: userID})
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, errItemNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	mediaType, _, _ := strings.Cut(dbFile.ContentType, ";")
+	if !dbFile.StorageKey.Valid || dbFile.CopyRequestedAt.Valid || !sc.types[strings.TrimSpace(mediaType)] {
+		return nil, sc.none
+	}
+
+	key := dbFile.StorageKey.String
+	copyDir := filepath.Join(s.cfg.Dir, sc.dir)
+	f, err := utils.OpenStoredFile(copyDir, key)
+	// The copy dir is made with the first copy, so it can be missing too.
+	if errors.Is(err, utils.ErrNoStoredFile) || errors.Is(err, fs.ErrNotExist) {
+		// Make it once a slot is free. The deferred release frees the slot even if a decoder panics.
+		err = func() error {
+			select {
+			case s.thumbs <- struct{}{}:
+			case <-ctx.Done():
+				return ctx.Err()
+			}
+			defer func() { <-s.thumbs }()
+			return utils.MakeThumbnail(s.cfg.Dir, sc.dir, key, sc.edge, thumbnailMaxPixels)
+		}()
+		if err == nil {
+			f, err = utils.OpenStoredFile(copyDir, key)
+		}
+	}
+	if errors.Is(err, utils.ErrNoStoredFile) {
+		s.logger.Warn("a file has no bytes on disk", zap.Int64("user_id", userID), zap.Int64("file_id", id))
+		return nil, errNoBytes
+	}
+	if errors.Is(err, utils.ErrNoThumbnail) {
+		s.logger.Info("a picture has no "+sc.name, zap.Int64("user_id", userID), zap.Int64("file_id", id), zap.Error(err))
+		return nil, sc.none
+	}
+	if err != nil {
+		return nil, err
+	}
+
+	contentType, err := utils.SniffStoredFile(copyDir, key)
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return &FileContent{
+		Name:        dbFile.Name,
+		ContentType: contentType,
+		ModTime:     dbFile.CreatedAt,
+		ETag:        `"` + key + "-" + sc.tag + `"`,
+		Content:     f,
+	}, nil
 }
 
 // folderPaths reads the path of each row's folder with one query, by the folder id. A row in the root has no folder,
@@ -1928,11 +1960,11 @@ func (s *FileService) requestExpiredPurges(ctx context.Context, userID int64) er
 }
 
 // deleteGroupRows deletes the groups from the bottom up, one batch of rows with nothing under them at a time.
-// It removes the bytes and their thumbnails before the rows, so a crash leaves rows the next run deletes, never bytes
-// with no row. It returns the count of rows it deleted and of files it removed from disk.
+// It removes the bytes and their thumbnails and previews before the rows, so a crash leaves rows the next run deletes,
+// never bytes with no row. It returns the count of rows it deleted and of files it removed from disk.
 func (s *FileService) deleteGroupRows(ctx context.Context, userID int64, rootIDs []int64) (int64, int64, error) {
 	var rows, files int64
-	thumbDir := filepath.Join(s.cfg.Dir, utils.ThumbDir)
+	copyDirs := []string{filepath.Join(s.cfg.Dir, thumbnails.dir), filepath.Join(s.cfg.Dir, previews.dir)}
 	for {
 		leaves, err := s.queries.ListPurgeLeaves(ctx, database.ListPurgeLeavesParams{
 			UserID:    userID,
@@ -1952,10 +1984,12 @@ func (s *FileService) deleteGroupRows(ctx context.Context, userID int64, rootIDs
 			if err := utils.RemoveStoredFile(s.cfg.Dir, leaf.StorageKey.String); err != nil {
 				return rows, files, fmt.Errorf("failed to remove stored file: %w", err)
 			}
-			// No thumbnail dir means no thumbnail was ever made.
-			err := utils.RemoveStoredFile(thumbDir, leaf.StorageKey.String)
-			if err != nil && !errors.Is(err, fs.ErrNotExist) {
-				return rows, files, fmt.Errorf("failed to remove thumbnail: %w", err)
+			for _, dir := range copyDirs {
+				// No copy dir means no copy of that kind was ever made.
+				err := utils.RemoveStoredFile(dir, leaf.StorageKey.String)
+				if err != nil && !errors.Is(err, fs.ErrNotExist) {
+					return rows, files, fmt.Errorf("failed to remove scaled copy: %w", err)
+				}
 			}
 			files++
 		}

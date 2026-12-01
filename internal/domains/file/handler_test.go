@@ -68,6 +68,7 @@ func (suite *FileHandlerTestSuite) SetupTest() {
 	suite.router.Get("/files/{id}/download", suite.handler.Download)
 	suite.router.Get("/files/{id}/content", suite.handler.Content)
 	suite.router.Get("/files/{id}/thumbnail", suite.handler.Thumbnail)
+	suite.router.Get("/files/{id}/preview", suite.handler.Preview)
 	suite.router.Post("/files/move", suite.handler.Move)
 	suite.router.Post("/files/copy", suite.handler.Copy)
 	suite.router.Post("/files/hide", suite.handler.Hide)
@@ -1011,9 +1012,11 @@ func (suite *FileHandlerTestSuite) TestContent_Disposition() {
 		{"video/webm", "inline"},
 		{"image/png", "inline"},
 		{"image/jpeg", "inline"},
+		{"image/avif", "inline"},
 		{"text/plain; charset=utf-16le", "inline"},
 		{"text/html; charset=utf-8", "attachment"},
 		{"text/xml; charset=utf-8", "attachment"},
+		{"image/heic", "attachment"},
 		{"application/zip", "attachment"},
 		{"application/octet-stream", "attachment"},
 		{"", "attachment"},
@@ -1052,6 +1055,42 @@ func (suite *FileHandlerTestSuite) TestContent_NotFound() {
 	suite.Equal(http.StatusNotFound, w.Code)
 	suite.Equal("item not found", suite.errorMessage(w))
 	suite.Empty(w.Header().Get("Content-Disposition"))
+}
+
+// The preview route sends the JPEG that OpenPreview made, with the same headers as a download.
+func (suite *FileHandlerTestSuite) TestPreview_Success() {
+	content := &trackedContent{Reader: bytes.NewReader([]byte("jpeg bytes"))}
+	suite.mockService.EXPECT().
+		OpenPreview(mock.Anything, testUserID, int64(5)).
+		Return(&file.FileContent{
+			Name:        "photo.heic",
+			ContentType: "image/jpeg",
+			ModTime:     time.Date(2026, 12, 1, 10, 0, 0, 0, time.UTC),
+			ETag:        `"abc123-preview"`,
+			Content:     content,
+		}, nil).
+		Once()
+
+	w := suite.getFile("preview", "5", nil, true)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.Equal("jpeg bytes", w.Body.String())
+	suite.Equal("image/jpeg", w.Header().Get("Content-Type"))
+	suite.Equal(`"abc123-preview"`, w.Header().Get("ETag"))
+	suite.True(content.closed)
+}
+
+// A file that has no preview, such as a PNG the browser shows itself, is not found.
+func (suite *FileHandlerTestSuite) TestPreview_NotFound() {
+	suite.mockService.EXPECT().
+		OpenPreview(mock.Anything, testUserID, int64(5)).
+		Return(nil, apperr.New(apperr.KindNotFound, "no preview for this file")).
+		Once()
+
+	w := suite.getFile("preview", "5", nil, true)
+
+	suite.Equal(http.StatusNotFound, w.Code)
+	suite.Equal("no preview for this file", suite.errorMessage(w))
 }
 
 func (suite *FileHandlerTestSuite) TestContent_Unauthenticated() {

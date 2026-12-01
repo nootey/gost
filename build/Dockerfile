@@ -21,6 +21,9 @@ COPY pkg ./pkg
 ARG TARGETOS
 ARG TARGETARCH
 ENV CGO_ENABLED=0
+# The AVIF decoder would load a system libavif through purego, which links the binary against glibc's loader, and
+# Alpine has none. nodynamic keeps it on its built-in WASM, so the binary stays static.
+ENV GOFLAGS=-tags=nodynamic
 ENV GOOS=$TARGETOS
 ENV GOARCH=$TARGETARCH
 RUN go build -ldflags="-w -s" -o bin/api ./cmd/api

@@ -171,7 +171,7 @@ type Dashboard struct {
 }
 
 // Disk is the size of the disk that holds the upload dir and the bytes still free on it. Other data on the disk, such
-// as thumbnails and other users' files, takes space too.
+// as thumbnails, previews and other users' files, takes space too.
 type Disk struct {
 	TotalBytes int64 `json:"total_bytes"`
 	FreeBytes  int64 `json:"free_bytes"`
@@ -293,6 +293,17 @@ type Download struct {
 type zipFolder struct {
 	id   int64
 	path string
+}
+
+// scaledCopy is a kind of smaller copy that the server makes of a picture, on the first request, and keeps under the
+// picture's storage key.
+type scaledCopy struct {
+	dir   string
+	edge  int
+	types map[string]bool
+	name  string
+	tag   string
+	none  error
 }
 
 type DownloadResponse struct {

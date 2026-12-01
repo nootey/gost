@@ -281,6 +281,7 @@ func setupRouter(
 			r.Get("/files/{id}/download", h.File.Download)
 			r.Get("/files/{id}/content", h.File.Content)
 			r.Get("/files/{id}/thumbnail", h.File.Thumbnail)
+			r.Get("/files/{id}/preview", h.File.Preview)
 			r.Get("/downloads/{id}/file", h.File.DownloadZip)
 		})
 	})
