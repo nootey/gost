@@ -158,18 +158,18 @@ func (s *FileServiceTestSuite) TestList_ClampsPageSize() {
 	s.Empty(empty.Data)
 	s.Nil(empty.NextCursor)
 
-	for i := 1; i <= 30; i++ {
+	for i := 1; i <= 60; i++ {
 		s.seedFile(userID, fmt.Sprintf("file-%d.txt", i))
 	}
 	cases := []struct {
 		pageSize, want int
 		more           bool
 	}{
-		{0, 25, true},
-		{-3, 25, true},
-		{101, 25, true},
-		{100, 30, false},
-		{30, 30, false},
+		{0, 50, true},
+		{-3, 50, true},
+		{101, 50, true},
+		{100, 60, false},
+		{60, 60, false},
 	}
 	for _, tc := range cases {
 		q := newestFirst(0)

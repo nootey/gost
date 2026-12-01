@@ -16,6 +16,7 @@ import FileViewer from "./FileViewer.vue";
 import type { DataTablePageEvent, DataTableSortEvent } from "primevue/datatable";
 import type { MenuItem } from "primevue/menuitem";
 import type { RouteLocationRaw } from "vue-router";
+import type { PageDirection } from "../../../pkg/utils/use_cursor_pager.ts";
 import type { Favorite, SortField } from "../models.ts";
 
 const MENU_ITEMS: MenuItem[] = [
@@ -37,7 +38,7 @@ const rowOptions = [25, 50, 100];
 
 const items = ref<Favorite[]>([]);
 const loading = ref<boolean>(true);
-const { pageSize, nextCursor, cursor, first, total, turn, reset } = useCursorPager(rowOptions[0]);
+const { pageSize, nextCursor, cursor, first, total, turn, step, reset } = useCursorPager(rowOptions[1]);
 const sortField = ref<SortField>("name");
 const sortOrder = ref<number>(1);
 // The "Show hidden files" setting sets the default.
@@ -55,7 +56,8 @@ const pagerTotal = computed<number>(() => total(items.value.length));
 // Only the newest request may write the table, so a slow old page cannot replace a new one.
 let latestRequest = 0;
 
-async function getData(): Promise<void> {
+// Returns true when this request's page shows.
+async function getData(): Promise<boolean> {
     const request = ++latestRequest;
     loading.value = true;
     try {
@@ -67,13 +69,15 @@ async function getData(): Promise<void> {
             show_hidden: showHidden.value,
             folders_first: settingsStore.settings.sort_folders_first,
         });
-        if (request !== latestRequest) return;
+        if (request !== latestRequest) return false;
         items.value = response.data;
         const selectedIds = new Set(selection.value.map((item) => item.id));
         selection.value = response.data.filter((item) => selectedIds.has(item.id));
         nextCursor.value = response.next_cursor;
+        return true;
     } catch (error) {
         if (request === latestRequest) toastStore.errorResponseToast(error);
+        return false;
     } finally {
         if (request === latestRequest) loading.value = false;
     }
@@ -81,6 +85,11 @@ async function getData(): Promise<void> {
 
 async function onPage(event: DataTablePageEvent): Promise<void> {
     if (turn(event)) await getData();
+}
+
+// The viewer calls this at an end of the page.
+async function turnPage(direction: PageDirection): Promise<boolean> {
+    return step(direction) && (await getData());
 }
 
 async function onSort(event: DataTableSortEvent): Promise<void> {
@@ -349,6 +358,11 @@ onMounted(getData);
         </ContextMenu>
 
         <DetailsDialog v-model:visible="detailsVisible" :item="detailsTarget" :dir="detailsDir" />
-        <FileViewer :items="items" />
+        <FileViewer
+            :items="items"
+            :has-prev-page="first > 0"
+            :has-next-page="nextCursor !== null"
+            :turn-page="turnPage"
+        />
     </div>
 </template>

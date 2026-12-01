@@ -30,6 +30,7 @@ import type { MenuItem } from "primevue/menuitem";
 import type { RouteLocationRaw } from "vue-router";
 import type { SuccessResponse } from "../../../pkg/api/api_models.ts";
 import type { ClipboardMode } from "../../../pkg/stores/clipboard_store.ts";
+import type { PageDirection } from "../../../pkg/utils/use_cursor_pager.ts";
 import type { ItemsForm, ListSortField, PasteForm, StoredFile } from "../models.ts";
 
 // Hide and Add show while any target is not hidden or no favorite yet, so a mixed selection changes the rest.
@@ -80,7 +81,7 @@ const rowOptions = [25, 50, 100];
 
 const files = ref<StoredFile[]>([]);
 const loading = ref<boolean>(true);
-const { pageSize, nextCursor, cursor, first, total, turn, reset } = useCursorPager(rowOptions[0]);
+const { pageSize, nextCursor, cursor, first, total, turn, step, reset } = useCursorPager(rowOptions[1]);
 const sortField = ref<ListSortField>("date");
 const sortOrder = ref<number>(-1);
 const search = ref<string>("");
@@ -121,7 +122,8 @@ const pagerTotal = computed<number>(() => total(files.value.length));
 let latestRequest = 0;
 let searchTimer: ReturnType<typeof setTimeout> | undefined;
 
-async function getData(): Promise<void> {
+// Returns true when this request's page shows.
+async function getData(): Promise<boolean> {
     const request = ++latestRequest;
     const query = search.value.trim();
     loading.value = true;
@@ -137,14 +139,16 @@ async function getData(): Promise<void> {
             favorites_first: settingsStore.settings.sort_favorites_first,
             folders_first: settingsStore.settings.sort_folders_first,
         });
-        if (request !== latestRequest) return;
+        if (request !== latestRequest) return false;
         files.value = response.data;
         const selectedIds = new Set(selection.value.map((item) => item.id));
         selection.value = response.data.filter((item) => selectedIds.has(item.id));
         nextCursor.value = response.next_cursor;
         listedSearch.value = query;
+        return true;
     } catch (error) {
         if (request === latestRequest) toastStore.errorResponseToast(error);
+        return false;
     } finally {
         if (request === latestRequest) loading.value = false;
     }
@@ -152,6 +156,11 @@ async function getData(): Promise<void> {
 
 async function onPage(event: DataTablePageEvent): Promise<void> {
     if (turn(event)) await getData();
+}
+
+// The viewer calls this at an end of the page.
+async function turnPage(direction: PageDirection): Promise<boolean> {
+    return step(direction) && (await getData());
 }
 
 async function onSort(event: DataTableSortEvent): Promise<void> {
@@ -636,7 +645,12 @@ defineExpose({ refresh });
 
         <RenameDialog v-model:visible="renameVisible" :item="renameTarget" @renamed="getData" />
         <DetailsDialog v-model:visible="detailsVisible" :item="detailsTarget" :dir="dir" />
-        <FileViewer :items="files" />
+        <FileViewer
+            :items="files"
+            :has-prev-page="first > 0"
+            :has-next-page="nextCursor !== null"
+            :turn-page="turnPage"
+        />
         <DragGhost :items="lifted" :pointer="pointer" :end="end" />
     </div>
 </template>

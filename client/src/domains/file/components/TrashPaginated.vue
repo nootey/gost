@@ -27,7 +27,7 @@ const rowOptions = [25, 50, 100];
 
 const items = ref<TrashedFile[]>([]);
 const loading = ref<boolean>(true);
-const { pageSize, nextCursor, cursor, first, total, turn, reset } = useCursorPager(rowOptions[0]);
+const { pageSize, nextCursor, cursor, first, total, turn, reset } = useCursorPager(rowOptions[1]);
 const sortField = ref<SortField>("date");
 const sortOrder = ref<number>(-1);
 
