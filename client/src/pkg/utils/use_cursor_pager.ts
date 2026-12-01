@@ -4,6 +4,11 @@ import type { DataTablePageEvent } from "primevue/datatable";
 
 export const ORDER_BY_SORT_ORDER: Record<number, "asc" | "desc"> = { 1: "asc", [-1]: "desc" };
 
+export type PageDirection = "prev" | "next";
+
+export const PAGE_STEP: Record<PageDirection, number> = { prev: -1, next: 1 };
+export const PAGE_BACK: Record<PageDirection, PageDirection> = { prev: "next", next: "prev" };
+
 export interface CursorPager {
     pageSize: Ref<number>;
     nextCursor: Ref<string | null>;
@@ -11,6 +16,7 @@ export interface CursorPager {
     first: ComputedRef<number>;
     total: (rows: number) => number;
     turn: (event: DataTablePageEvent) => boolean;
+    step: (direction: PageDirection) => boolean;
     reset: () => void;
 }
 
@@ -29,19 +35,28 @@ export function useCursorPager(firstPageSize: number): CursorPager {
         return first.value + rows + Number(nextCursor.value !== null);
     }
 
-    // Takes only an exact step: the first page, one back or one forward. Returns true when the page must load.
-    // The used cursor is cleared until the page loads, so a fast second click cannot open the same page twice.
     function turn(event: DataTablePageEvent): boolean {
         if (event.rows !== pageSize.value) {
             pageSize.value = event.rows;
             reset();
             return true;
         }
+        return open(event.page);
+    }
 
-        const page = cursors.value.length - 1;
-        if (event.page === 0) cursors.value = [null];
-        else if (event.page === page - 1) cursors.value.pop();
-        else if (event.page === page + 1 && nextCursor.value !== null) cursors.value.push(nextCursor.value);
+    // For the viewer, which turns pages without the paginator.
+    function step(direction: PageDirection): boolean {
+        return open(cursors.value.length - 1 + PAGE_STEP[direction]);
+    }
+
+    // Takes only an exact step: the first page from a later one, one back or one forward. Returns true when the page
+    // must load. The used cursor is cleared until the page loads, so a fast second click cannot open a page twice.
+    // The paginator sends its own first page event when the total drops, and the open first page ignores it.
+    function open(page: number): boolean {
+        const current = cursors.value.length - 1;
+        if (page === 0 && current > 0) cursors.value = [null];
+        else if (page > 0 && page === current - 1) cursors.value.pop();
+        else if (page === current + 1 && nextCursor.value !== null) cursors.value.push(nextCursor.value);
         else return false;
         nextCursor.value = null;
         return true;
@@ -51,5 +66,5 @@ export function useCursorPager(firstPageSize: number): CursorPager {
         cursors.value = [null];
     }
 
-    return { pageSize, nextCursor, cursor, first, total, turn, reset };
+    return { pageSize, nextCursor, cursor, first, total, turn, step, reset };
 }

@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
+import { computed, nextTick, onBeforeUnmount, onMounted, ref, useTemplateRef, watch } from "vue";
 import { useFileStore } from "../../../pkg/stores/file_store.ts";
 import { useSettingsStore } from "../../../pkg/stores/settings_store.ts";
 import { useToastStore } from "../../../pkg/stores/toast_store.ts";
@@ -9,6 +9,8 @@ import { useViewRoute } from "../../../pkg/utils/use_view_route.ts";
 import { useZoomPan } from "../../../pkg/utils/use_zoom_pan.ts";
 import vueHelper from "../../../pkg/utils/vue_helper.ts";
 import type { ItemView, ViewKind } from "../../../pkg/utils/item_view.ts";
+import { PAGE_BACK, PAGE_STEP } from "../../../pkg/utils/use_cursor_pager.ts";
+import type { PageDirection } from "../../../pkg/utils/use_cursor_pager.ts";
 import type { StoredFile } from "../models.ts";
 
 type ViewState = "loading" | "ready" | "failed";
@@ -28,9 +30,19 @@ const FAILURES: Partial<Record<ViewKind, Failure>> = {
     text: { icon: "pi pi-file", message: "This file cannot be shown." },
 };
 
-// items is the open page of the list. Next and previous step through its files in the list's order.
+// A turn opens the first file of the page after, or the last file of the page before.
+const PAGE_ENTRY: Record<PageDirection, number> = { prev: -1, next: 0 };
+
+// items is the open page of the list. Next and previous step through its files in the list's order. A list with pages
+// also passes the page props, so next and previous can cross pages.
 // The view param in the URL names the open file (see useViewRoute).
-const props = defineProps<{ items: StoredFile[] }>();
+const props = defineProps<{
+    items: StoredFile[];
+    hasPrevPage?: boolean;
+    hasNextPage?: boolean;
+    // Turns the list one page. Resolves true when the new page shows.
+    turnPage?: (direction: PageDirection) => Promise<boolean>;
+}>();
 
 const fileStore = useFileStore();
 const toastStore = useToastStore();
@@ -70,7 +82,22 @@ const view = computed<ItemView | null>(() => (current.value ? itemView(current.v
 const failure = computed<Failure | null>(() => (kind.value ? (FAILURES[kind.value] ?? null) : null));
 const state = ref<ViewState>("loading");
 const text = ref<string>("");
-const sidePadding = computed<string>(() => (shown.value.length > 1 ? "px-14 sm:px-16" : "px-4"));
+const turning = ref<boolean>(false);
+// An end file whose turn found no file. It holds until the list reloads, which gives a new items array.
+const deadEnd = ref<{ id: number; direction: PageDirection; items: StoredFile[] } | null>(null);
+const hasPage = computed<Record<PageDirection, boolean>>(() => ({
+    prev: !!props.hasPrevPage,
+    next: !!props.hasNextPage,
+}));
+const canGo = computed<Record<PageDirection, boolean>>(() => {
+    const index = listedIndex.value;
+    return {
+        prev: index >= 0 && (index > 0 || canTurn("prev")),
+        next: index >= 0 && (index < viewable.value.length - 1 || canTurn("next")),
+    };
+});
+const hasArrows = computed<boolean>(() => turning.value || canGo.value.prev || canGo.value.next);
+const sidePadding = computed<string>(() => (hasArrows.value ? "px-14 sm:px-16" : "px-4"));
 
 // An ID that is not a file of this user closes the viewer.
 async function loadSingle(): Promise<void> {
@@ -90,9 +117,49 @@ async function loadSingle(): Promise<void> {
     await close();
 }
 
-async function step(index: number): Promise<void> {
-    const item = shown.value[index];
+function canTurn(direction: PageDirection): boolean {
+    const end = deadEnd.value;
+    if (end !== null && end.direction === direction && end.id === viewId.value && end.items === props.items) {
+        return false;
+    }
+    return hasPage.value[direction];
+}
+
+async function step(direction: PageDirection): Promise<void> {
+    if (turning.value || !canGo.value[direction]) return;
+    const item = viewable.value[listedIndex.value + PAGE_STEP[direction]];
     if (item) await show(item.id);
+    else await stepPastPage(direction);
+}
+
+// Turns pages until one has a file to show. With none, it turns back and marks a dead end. A close stops it.
+async function stepPastPage(direction: PageDirection): Promise<void> {
+    const turnPage = props.turnPage;
+    const from = current.value;
+    if (!turnPage || from === null) return;
+    turning.value = true;
+    single.value = from;
+    let turns = 0;
+    try {
+        while (await turnPage(direction)) {
+            turns++;
+            await nextTick();
+            if (viewId.value !== from.id) return;
+            const item = viewable.value.at(PAGE_ENTRY[direction]);
+            if (item) {
+                await show(item.id);
+                return;
+            }
+        }
+        if (turns === 0) return;
+        for (; turns > 0; turns--) {
+            if (viewId.value !== from.id || !(await turnPage(PAGE_BACK[direction]))) return;
+        }
+        await nextTick();
+        deadEnd.value = { id: from.id, direction, items: props.items };
+    } finally {
+        turning.value = false;
+    }
 }
 
 async function onVisibleChange(visible: boolean): Promise<void> {
@@ -151,10 +218,10 @@ function onKeydown(event: KeyboardEvent): void {
     if (event.target instanceof HTMLMediaElement) return;
     switch (event.key) {
         case "ArrowLeft":
-            void step(activeIndex.value - 1);
+            void step("prev");
             break;
         case "ArrowRight":
-            void step(activeIndex.value + 1);
+            void step("next");
             break;
         case "+":
         case "=":
@@ -204,7 +271,6 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
         :active-index="activeIndex"
         full-screen
         :show-thumbnails="false"
-        :show-item-navigators="shown.length > 1"
         mask-class="[--px-mask-background:black]"
         container-class="flex h-dvh w-screen flex-col rounded-none border-0 bg-transparent"
         :pt="{
@@ -212,11 +278,8 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
             itemsContainer: 'min-h-0 flex-1',
             items: 'h-full',
             item: 'h-full',
-            prevButton: 'z-10',
-            nextButton: 'z-10',
         }"
         @update:visible="onVisibleChange"
-        @update:active-index="step"
     >
         <template #header>
             <div v-if="current" class="flex h-16 items-center gap-3 pr-16 pl-4 text-white sm:pl-6">
@@ -371,6 +434,38 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
                     <span class="text-sm text-white">{{ failure.message }}</span>
                     <Button label="Download" icon="pi pi-download" size="small" @click="download" />
                 </div>
+                <!-- Galleria's arrows stop at its last item. The ripple sets an inline position, so a wrapper
+                     places each arrow. -->
+                <template v-if="hasArrows">
+                    <div class="fixed top-1/2 left-2 z-10 -translate-y-1/2">
+                        <Button
+                            icon="pi pi-chevron-left"
+                            severity="secondary"
+                            variant="text"
+                            rounded
+                            aria-label="Previous file"
+                            title="Previous (←)"
+                            class="size-12 bg-white/10 text-white hover:bg-white/20"
+                            :pt="{ icon: 'text-2xl' }"
+                            :disabled="turning || !canGo.prev"
+                            @click="step('prev')"
+                        />
+                    </div>
+                    <div class="fixed top-1/2 right-2 z-10 -translate-y-1/2">
+                        <Button
+                            icon="pi pi-chevron-right"
+                            severity="secondary"
+                            variant="text"
+                            rounded
+                            aria-label="Next file"
+                            title="Next (→)"
+                            class="size-12 bg-white/10 text-white hover:bg-white/20"
+                            :pt="{ icon: 'text-2xl' }"
+                            :disabled="turning || !canGo.next"
+                            @click="step('next')"
+                        />
+                    </div>
+                </template>
             </div>
         </template>
     </Galleria>

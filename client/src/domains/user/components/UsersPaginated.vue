@@ -31,7 +31,7 @@ const rowOptions = [25, 50, 100];
 
 const items = ref<User[]>([]);
 const loading = ref<boolean>(true);
-const { pageSize, nextCursor, cursor, first, total, turn } = useCursorPager(rowOptions[0]);
+const { pageSize, nextCursor, cursor, first, total, turn } = useCursorPager(rowOptions[1]);
 
 const pagerTotal = computed<number>(() => total(items.value.length));
 

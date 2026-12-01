@@ -13,7 +13,7 @@ import (
 )
 
 const (
-	defaultPageSize = 25
+	defaultPageSize = 50
 	maxPageSize     = 100
 )
 
