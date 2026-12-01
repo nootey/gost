@@ -40,6 +40,8 @@ import (
 	"testing"
 	"time"
 
+	"github.com/gen2brain/avif"
+	"github.com/gen2brain/h265/heic"
 	"github.com/riverqueue/river"
 	"github.com/riverqueue/river/rivertype"
 	"github.com/stretchr/testify/suite"
@@ -443,6 +445,28 @@ func (s *FileServiceTestSuite) TestFinishUpload_StoresFileAndRecord() {
 	s.Require().NoError(err)
 	s.Equal("hello world", string(content))
 	s.NoFileExists(path)
+}
+
+// The sniffer knows HEIC and AVIF by the brands of their ftyp box, also under a generic major brand. Other ftyp files,
+// such as phone videos, keep the stdlib's type.
+func (s *FileServiceTestSuite) TestFinishUpload_SniffsBoxBrands() {
+	userID := s.seedUser()
+	picture := testPicture(64, 32, 255)
+	cases := []struct {
+		name, content, contentType string
+	}{
+		{"photo.heic", s.encodeHEIC(picture), "image/heic"},
+		{"photo.avif", s.encodeAVIF(picture), "image/avif"},
+		{"generic.heif", ftypBox("mif1", "mif1", "heic"), "image/heic"},
+		{"generic.avif", ftypBox("mif1", "mif1", "miaf", "avif"), "image/avif"},
+		{"clip.mov", ftypBox("qt  ", "qt  "), "application/octet-stream"},
+		{"clip.mp4", ftypBox("mp42", "isom", "mp42"), "video/mp4"},
+	}
+	for _, tc := range cases {
+		f := s.upload(userID, 0, tc.name, tc.content)
+
+		s.Equal(tc.contentType, f.ContentType, tc.name)
+	}
 }
 
 func (s *FileServiceTestSuite) TestFinishUpload_FolderGoneLeavesNothingBehind() {
@@ -2249,6 +2273,24 @@ func (s *FileServiceTestSuite) TestOpenThumbnail_NotFound() {
 	}
 }
 
+// HEIC and AVIF get a thumbnail the same as a PNG.
+func (s *FileServiceTestSuite) TestOpenThumbnail_HEICAndAVIF() {
+	userID := s.seedUser()
+	picture := testPicture(600, 300, 255)
+
+	for name, content := range map[string]string{"wide.heic": s.encodeHEIC(picture), "wide.avif": s.encodeAVIF(picture)} {
+		f := s.upload(userID, 0, name, content)
+
+		img, thumb := s.thumbnail(userID, f.ID)
+
+		s.Equal("image/jpeg", thumb.ContentType, name)
+		s.Equal(image.Rect(0, 0, 256, 128), img.Bounds(), name)
+		s.Equal("green", colorName(img.At(20, 20)), name)
+		s.Equal("red", colorName(img.At(20, 108)), name)
+		s.Equal("blue", colorName(img.At(236, 64)), name)
+	}
+}
+
 func (s *FileServiceTestSuite) TestOpenThumbnail_NoBytes() {
 	userID := s.seedUser()
 	id := s.seedFileWith(userID, "lost.png", "image/png", 1, 0)
@@ -2259,6 +2301,58 @@ func (s *FileServiceTestSuite) TestOpenThumbnail_NoBytes() {
 	s.Equal(http.StatusNotFound, status)
 	s.Equal("file not found on disk", msg)
 	s.Len(s.logs("a file has no bytes on disk"), 1)
+}
+
+// A HEIC picture gets a preview with a long edge of 2560 pixels, apart from its thumbnail. The second request reads the
+// one on disk.
+func (s *FileServiceTestSuite) TestOpenPreview_MakesAndKeeps() {
+	userID := s.seedUser()
+	f := s.upload(userID, 0, "wide.heic", s.encodeHEIC(testPicture(2600, 400, 255)))
+	key := s.storageKey(f.ID)
+
+	img, content := s.preview(userID, f.ID)
+
+	s.Equal("wide.heic", content.Name)
+	s.Equal("image/jpeg", content.ContentType)
+	s.Equal(`"`+key+`-preview"`, content.ETag)
+	s.Equal(image.Rect(0, 0, 2560, 393), img.Bounds())
+	s.Equal("green", colorName(img.At(100, 100)))
+	s.Equal("red", colorName(img.At(100, 300)))
+	s.Equal("blue", colorName(img.At(2400, 200)))
+	s.NoFileExists(filepath.Join(s.thumbDir(), key))
+
+	path := filepath.Join(s.previewDir(), key)
+	past := time.Now().Add(-time.Hour)
+	s.Require().NoError(os.Chtimes(path, past, past))
+	s.preview(userID, f.ID)
+	info, err := os.Stat(path)
+	s.Require().NoError(err)
+	s.WithinDuration(past, info.ModTime(), time.Second)
+}
+
+// Only a picture the browser cannot show gets a preview. A folder, a text file, a PNG, an AVIF, a copy that has no bytes
+// yet and a broken HEIC get none. Only the broken HEIC is logged.
+func (s *FileServiceTestSuite) TestOpenPreview_NoPreview() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	archive := s.createFolder(userID, 0, "Archive")
+	text := s.upload(userID, 0, "notes.txt", "hello")
+	picture := s.upload(userID, 0, "picture.png", s.encodePNG(testPicture(4, 4, 255)))
+	modern := s.upload(userID, 0, "picture.avif", s.encodeAVIF(testPicture(4, 4, 255)))
+	broken := s.upload(userID, 0, "broken.heic", ftypBox("heic", "mif1", "heic"))
+	photo := s.upload(userID, 0, "photo.heic", s.encodeHEIC(testPicture(4, 4, 255)))
+	s.Require().NoError(svc.Copy(context.Background(), userID, archive.ID, []int64{photo.ID}))
+	copying := s.copiesOf(photo.ID)[0]
+
+	for _, id := range []int64{archive.ID, text.ID, picture.ID, modern.ID, copying, broken.ID} {
+		_, err := svc.OpenPreview(context.Background(), userID, id)
+
+		status, msg := apperr.Resolve(err)
+		s.Equal(http.StatusNotFound, status, id)
+		s.Equal("no preview for this file", msg, id)
+	}
+	s.Len(s.logs("a picture has no preview"), 1)
+	s.NoDirExists(s.previewDir())
 }
 
 func (s *FileServiceTestSuite) TestRequestZip_AddsDownloadAndJob() {
@@ -4384,6 +4478,26 @@ func (s *FileServiceTestSuite) TestPurge_RemovesThumbnail() {
 	s.FileExists(filepath.Join(s.thumbDir(), keepKey))
 }
 
+// Purge removes the preview of a HEIC picture with its bytes.
+func (s *FileServiceTestSuite) TestPurge_RemovesPreview() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	picture := s.encodeHEIC(testPicture(4, 4, 255))
+	gone := s.upload(userID, 0, "gone.heic", picture)
+	keep := s.upload(userID, 0, "keep.heic", picture)
+	s.preview(userID, gone.ID)
+	s.preview(userID, keep.ID)
+	goneKey, keepKey := s.storageKey(gone.ID), s.storageKey(keep.ID)
+	s.Require().NoError(svc.Trash(context.Background(), userID, []int64{gone.ID}))
+	s.workTrashJobs()
+
+	s.Require().NoError(svc.Purge(context.Background(), userID, []int64{gone.ID}))
+	s.workPurgeJobs()
+
+	s.NoFileExists(filepath.Join(s.previewDir(), goneKey))
+	s.FileExists(filepath.Join(s.previewDir(), keepKey))
+}
+
 // One bad id undoes the rest. A live item, a row under a deleted folder and an item already marked are bad ids too.
 func (s *FileServiceTestSuite) TestPurge_AllOrNone() {
 	alice := s.seedUserWithEmail("alice@example.com")
@@ -4802,6 +4916,30 @@ func (s *FileServiceTestSuite) TestSweepOrphans_RemovesOldThumbnails() {
 	s.FileExists(filepath.Join(s.thumbDir(), live))
 	s.FileExists(filepath.Join(s.thumbDir(), fresh))
 	removed := s.logs("removed an orphan thumbnail")
+	s.Require().Len(removed, 1)
+	s.Equal(orphan, removed[0]["name"])
+}
+
+// The sweep removes an old preview whose picture has no row. A live picture's preview and a new one stay.
+func (s *FileServiceTestSuite) TestSweepOrphans_RemovesOldPreviews() {
+	userID := s.seedUser()
+	f := s.upload(userID, 0, "picture.heic", s.encodeHEIC(testPicture(4, 4, 255)))
+	s.preview(userID, f.ID)
+	live, orphan, fresh := s.storageKey(f.ID), fmt.Sprintf("%032x", 1), fmt.Sprintf("%032x", 2)
+	for _, name := range []string{orphan, fresh} {
+		s.Require().NoError(os.WriteFile(filepath.Join(s.previewDir(), name), []byte("preview"), 0o640))
+	}
+	for name, hoursAgo := range map[string]int{live: 25, orphan: 25, fresh: 23} {
+		past := time.Now().Add(-time.Duration(hoursAgo) * time.Hour)
+		s.Require().NoError(os.Chtimes(filepath.Join(s.previewDir(), name), past, past))
+	}
+
+	s.Require().NoError(s.TC.Services.FileService.SweepOrphans(context.Background()))
+
+	s.NoFileExists(filepath.Join(s.previewDir(), orphan))
+	s.FileExists(filepath.Join(s.previewDir(), live))
+	s.FileExists(filepath.Join(s.previewDir(), fresh))
+	removed := s.logs("removed an orphan preview")
 	s.Require().Len(removed, 1)
 	s.Equal(orphan, removed[0]["name"])
 }
@@ -5539,6 +5677,35 @@ func (s *FileServiceTestSuite) thumbnail(userID, id int64) (image.Image, *file.F
 	return img, content
 }
 
+func (s *FileServiceTestSuite) previewDir() string {
+	return filepath.Join(s.TC.UploadDir, utils.PreviewDir)
+}
+
+// preview opens the preview of id and decodes it. The preview dir goes when the test ends, so the next test starts
+// with none.
+func (s *FileServiceTestSuite) preview(userID, id int64) (image.Image, *file.FileContent) {
+	s.T().Cleanup(func() { _ = os.RemoveAll(s.previewDir()) })
+	content, err := s.TC.Services.FileService.OpenPreview(context.Background(), userID, id)
+	s.Require().NoError(err)
+	defer func() { _ = content.Content.Close() }()
+	img, _, err := image.Decode(content.Content)
+	s.Require().NoError(err)
+	return img, content
+}
+
+func (s *FileServiceTestSuite) encodeHEIC(img image.Image) string {
+	var buf bytes.Buffer
+	s.Require().NoError(heic.Encode(&buf, img, heic.EncodeOptions{Quality: 90}))
+	return buf.String()
+}
+
+// encodeAVIF encodes at the top speed, so a test does not wait on the encoder.
+func (s *FileServiceTestSuite) encodeAVIF(img image.Image) string {
+	var buf bytes.Buffer
+	s.Require().NoError(avif.Encode(&buf, img, avif.Options{Quality: 90, Speed: 10}))
+	return buf.String()
+}
+
 func (s *FileServiceTestSuite) encodePNG(img image.Image) string {
 	var buf bytes.Buffer
 	s.Require().NoError(png.Encode(&buf, img))
@@ -5586,6 +5753,16 @@ func testPicture(w, h int, alpha uint8) *image.NRGBA {
 		}
 	}
 	return img
+}
+
+// ftypBox is an ISO BMFF file of only its ftyp box: the major brand, a minor version of 0, then the compatible brands.
+func ftypBox(major string, compatible ...string) string {
+	b := binary.BigEndian.AppendUint32(nil, uint32(16+4*len(compatible)))
+	b = append(b, "ftyp"+major+"\x00\x00\x00\x00"...)
+	for _, brand := range compatible {
+		b = append(b, brand...)
+	}
+	return string(b)
 }
 
 // colorName names the pure colors of testPicture, so a failed check shows which one it got.

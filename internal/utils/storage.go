@@ -2,6 +2,7 @@ package utils
 
 import (
 	"crypto/rand"
+	"encoding/binary"
 	"encoding/hex"
 	"errors"
 	"fmt"
@@ -157,15 +158,43 @@ func SniffStoredFile(dir, key string) (string, error) {
 	if err != nil && !errors.Is(err, io.EOF) && !errors.Is(err, io.ErrUnexpectedEOF) {
 		return "", fmt.Errorf("failed to read stored file: %w", err)
 	}
-	return http.DetectContentType(head[:n]), nil
+	return sniffContentType(head[:n]), nil
+}
+
+// boxBrandTypes are the media types of the ISO BMFF brands that http.DetectContentType does not know. It calls them all
+// application/octet-stream. The HEIC brands are the HEVC ones; a phone video names none of them.
+var boxBrandTypes = map[string]string{
+	"heic": "image/heic", "heix": "image/heic", "heim": "image/heic", "heis": "image/heic",
+	"hevc": "image/heic", "hevx": "image/heic", "hevm": "image/heic", "hevs": "image/heic",
+	"avif": "image/avif", "avis": "image/avif",
+}
+
+// sniffContentType is http.DetectContentType that also knows HEIC and AVIF. Both start with an ftyp box, whose major
+// brand names the format, or is a generic one (mif1, msf1) with the format in the compatible brands after it.
+func sniffContentType(head []byte) string {
+	if len(head) >= 16 && string(head[4:8]) == "ftyp" {
+		end := min(int(binary.BigEndian.Uint32(head)), len(head))
+		// The major brand at byte 8, the minor version at 12, then the compatible brands.
+		for i := 8; i+4 <= end; i += 4 {
+			if i == 12 {
+				continue
+			}
+			if mediaType, ok := boxBrandTypes[string(head[i:i+4])]; ok {
+				return mediaType
+			}
+		}
+	}
+	return http.DetectContentType(head)
 }
 
 // inlineTypes are the sniffed types that the browser may show, not save. HTML and XML can run scripts on this origin,
-// so they always save. The sniffer never gives an SVG type.
+// so they always save. The sniffer never gives an SVG type. HEIC is left out: Chromium cannot show it, so the viewer
+// shows its preview.
 var inlineTypes = map[string]bool{
 	"application/pdf": true,
 	"image/bmp":       true,
 	"image/gif":       true,
+	"image/avif":      true,
 	"image/jpeg":      true,
 	"image/png":       true,
 	"image/webp":      true,

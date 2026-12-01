@@ -13,6 +13,8 @@ import (
 	"io/fs"
 	"os"
 
+	"github.com/gen2brain/avif"
+	"github.com/gen2brain/h265/heic"
 	_ "golang.org/x/image/bmp" // registers the BMP decoder
 	"golang.org/x/image/draw"
 	_ "golang.org/x/image/webp" // registers the WebP decoder
@@ -23,20 +25,34 @@ import (
 // top, so it never sees this dir.
 const ThumbDir = "thumbs"
 
-// thumbJPEGQuality keeps a 256px photo near 20 KB with no visible loss at that size.
+// PreviewDir holds the previews, under the upload dir: big copies of the pictures that the browser cannot show, such as
+// HEIC, for the viewer. A preview has the storage key of its picture as its name, the same as a thumbnail.
+const PreviewDir = "previews"
+
+// thumbJPEGQuality keeps a 256px photo near 20 KB with no visible loss at that size. A 2560px preview of a phone photo
+// comes to about 700 KB.
 const thumbJPEGQuality = 80
 
-// exifHeadSize is how much of a JPEG the orientation reader looks at. The EXIF segment comes first and is at most 64 KB.
+// exifHeadSize is how much of a picture the orientation reader and the type sniff look at. The EXIF segment comes first
+// and is at most 64 KB.
 const exifHeadSize = 128 << 10
 
 // ErrNoThumbnail means the bytes are not a picture this server can shrink, or the picture is over the pixel cap.
 var ErrNoThumbnail = errors.New("no thumbnail")
 
-// MakeThumbnail writes a small copy of the picture under key in dir to ThumbDir, under the same key. Its long edge is
-// at most edge pixels, and it is never bigger than the picture. A picture over maxPixels is refused before it decodes,
-// so a huge picture cannot take all memory. An opaque picture becomes a JPEG, and one with transparency a PNG. A JPEG
-// turns by its EXIF orientation, the same as in the browser. A missing picture gives ErrNoStoredFile.
-func MakeThumbnail(dir, key string, edge int, maxPixels int64) error {
+// boxTurnDecoders decode the types that keep their turn in irot and imir boxes, not in EXIF. The decoders that
+// image.Decode picks for them leave the picture unturned.
+var boxTurnDecoders = map[string]func(io.Reader) (image.Image, error){
+	"image/heic": func(r io.Reader) (image.Image, error) { return heic.Decode(r, heic.Options{AutoRotate: true}) },
+	"image/avif": func(r io.Reader) (image.Image, error) { return avif.Decode(r, avif.Options{AutoRotate: true}) },
+}
+
+// MakeThumbnail writes a small copy of the picture under key in dir to copyDir under dir (ThumbDir or PreviewDir), under
+// the same key. Its long edge is at most edge pixels, and it is never bigger than the picture. A picture over maxPixels is refused before
+// it decodes, so a huge picture cannot take all memory. An opaque picture becomes a JPEG, and one with transparency a
+// PNG. A picture turns the same as in the browser: a JPEG by its EXIF orientation, HEIC and AVIF by their boxes. A
+// missing picture gives ErrNoStoredFile.
+func MakeThumbnail(dir, copyDir, key string, edge int, maxPixels int64) error {
 	uploads, err := os.OpenRoot(dir)
 	if err != nil {
 		return fmt.Errorf("failed to open upload dir: %w", err)
@@ -52,7 +68,7 @@ func MakeThumbnail(dir, key string, edge int, maxPixels int64) error {
 	}
 	defer func() { _ = src.Close() }()
 
-	cfg, format, err := image.DecodeConfig(src)
+	cfg, _, err := image.DecodeConfig(src)
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoThumbnail, err)
 	}
@@ -60,25 +76,32 @@ func MakeThumbnail(dir, key string, edge int, maxPixels int64) error {
 		return fmt.Errorf("%w: the picture is %dx%d", ErrNoThumbnail, cfg.Width, cfg.Height)
 	}
 
+	head := make([]byte, exifHeadSize)
+	n, err := src.ReadAt(head, 0)
+	if err != nil && !errors.Is(err, io.EOF) {
+		return fmt.Errorf("failed to read stored file: %w", err)
+	}
+	mediaType := sniffContentType(head[:n])
 	orientation := 1
-	if format == "jpeg" {
-		head := make([]byte, exifHeadSize)
-		n, err := src.ReadAt(head, 0)
-		if err != nil && !errors.Is(err, io.EOF) {
-			return fmt.Errorf("failed to read stored file: %w", err)
-		}
+	if mediaType == "image/jpeg" {
 		orientation = jpegOrientation(head[:n])
 	}
 
 	if _, err := src.Seek(0, io.SeekStart); err != nil {
 		return fmt.Errorf("failed to read stored file: %w", err)
 	}
-	img, _, err := image.Decode(src)
+	var img image.Image
+	if decode, ok := boxTurnDecoders[mediaType]; ok {
+		img, err = decode(src)
+	} else {
+		img, _, err = image.Decode(src)
+	}
 	if err != nil {
 		return fmt.Errorf("%w: %w", ErrNoThumbnail, err)
 	}
 
-	w, h := cfg.Width, cfg.Height
+	// The decoded size, not the config one: a box turn swaps the width and height.
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
 	if w > edge || h > edge {
 		if w >= h {
 			w, h = edge, max(1, h*edge/w)
@@ -97,19 +120,19 @@ func MakeThumbnail(dir, key string, edge int, maxPixels int64) error {
 		err = png.Encode(&buf, small)
 	}
 	if err != nil {
-		return fmt.Errorf("failed to encode thumbnail: %w", err)
+		return fmt.Errorf("failed to encode scaled copy: %w", err)
 	}
 
-	if err := uploads.Mkdir(ThumbDir, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
-		return fmt.Errorf("failed to create thumbnail dir: %w", err)
+	if err := uploads.Mkdir(copyDir, 0o750); err != nil && !errors.Is(err, fs.ErrExist) {
+		return fmt.Errorf("failed to create %s dir: %w", copyDir, err)
 	}
-	thumbs, err := uploads.OpenRoot(ThumbDir)
+	copies, err := uploads.OpenRoot(copyDir)
 	if err != nil {
-		return fmt.Errorf("failed to open thumbnail dir: %w", err)
+		return fmt.Errorf("failed to open %s dir: %w", copyDir, err)
 	}
-	defer func() { _ = thumbs.Close() }()
+	defer func() { _ = copies.Close() }()
 
-	_, err = writeStoredFile(thumbs, key, &buf, int64(buf.Len()))
+	_, err = writeStoredFile(copies, key, &buf, int64(buf.Len()))
 	return err
 }
 

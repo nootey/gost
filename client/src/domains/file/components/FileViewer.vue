@@ -4,7 +4,7 @@ import { useFileStore } from "../../../pkg/stores/file_store.ts";
 import { useSettingsStore } from "../../../pkg/stores/settings_store.ts";
 import { useToastStore } from "../../../pkg/stores/toast_store.ts";
 import { startDownload } from "../../../pkg/utils/download_link.ts";
-import { isViewable, itemView, shownName, viewKind } from "../../../pkg/utils/item_view.ts";
+import { isViewable, itemView, needsPreview, shownName, viewKind } from "../../../pkg/utils/item_view.ts";
 import { useViewRoute } from "../../../pkg/utils/use_view_route.ts";
 import { useZoomPan } from "../../../pkg/utils/use_zoom_pan.ts";
 import vueHelper from "../../../pkg/utils/vue_helper.ts";
@@ -115,6 +115,12 @@ async function loadSingle(): Promise<void> {
         toastStore.errorResponseToast(error);
     }
     await close();
+}
+
+// A picture that the browser cannot show, such as HEIC, shows as the server's preview.
+function pictureUrl(item: StoredFile): string {
+    if (needsPreview(item)) return fileStore.previewUrl(item.id);
+    return fileStore.contentUrl(item.id);
 }
 
 function canTurn(direction: PageDirection): boolean {
@@ -379,7 +385,7 @@ onBeforeUnmount(() => window.removeEventListener("keydown", onKeydown));
                     <img
                         :key="item.id"
                         ref="picture"
-                        :src="fileStore.contentUrl(item.id)"
+                        :src="pictureUrl(item)"
                         :alt="item.name"
                         draggable="false"
                         class="max-h-full max-w-full"
