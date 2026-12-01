@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"math"
 	"os"
 	"time"
 )
@@ -22,7 +23,8 @@ const zipCopyBufferSize = 1 << 20
 var ErrZipTooLarge = errors.New("zip is too large")
 
 // ZipBuilder writes a zip into ZipDir through a temp file, so a zip that fails mid-write is never kept under a real
-// key. Entries use Store, not Deflate: media does not compress, and Store keeps the CPU free.
+// key. A stream builder writes to its writer instead, and has no zips root and no temp file. Entries use Store, not
+// Deflate: media does not compress, and Store keeps the CPU free.
 type ZipBuilder struct {
 	uploads  *os.Root
 	zips     *os.Root
@@ -68,6 +70,18 @@ func NewZipBuilder(dir string, maxBytes int64) (*ZipBuilder, error) {
 	}
 	b.zw = zip.NewWriter(b.tmp)
 	return b, nil
+}
+
+// NewZipStream starts a zip of the files in the upload dir that goes straight to w. It has no cap and keeps nothing on
+// disk. The caller defers Abort and ends the zip with FinishStream.
+func NewZipStream(dir string, w io.Writer) (*ZipBuilder, error) {
+	uploads, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, fmt.Errorf("failed to open upload dir: %w", err)
+	}
+	return &ZipBuilder{
+		uploads: uploads, zw: zip.NewWriter(w), buf: make([]byte, zipCopyBufferSize), maxBytes: math.MaxInt64,
+	}, nil
 }
 
 // CheckEvery makes the builder run check before each entry and while it copies a file, at most once per interval.
@@ -154,19 +168,34 @@ func (b *ZipBuilder) Finish() (string, int64, error) {
 	return key, info.Size(), nil
 }
 
-// Abort removes the temp file of a zip that did not finish. After Finish it does nothing, so a defer can call it.
+// FinishStream writes the end of a streamed zip and returns the bytes of the files in it.
+func (b *ZipBuilder) FinishStream() (int64, error) {
+	b.done = true
+	b.closeRoots()
+	if err := b.zw.Close(); err != nil {
+		return 0, fmt.Errorf("failed to write zip: %w", err)
+	}
+	return b.size, nil
+}
+
+// Abort removes the temp file of a zip that did not finish. A stream keeps what it sent, cut where it stopped. After
+// Finish or FinishStream it does nothing, so a defer can call it.
 func (b *ZipBuilder) Abort() {
 	if b.done {
 		return
 	}
 	b.done = true
-	_ = b.tmp.Close()
-	_ = b.zips.Remove(b.tmpName)
+	if b.tmp != nil {
+		_ = b.tmp.Close()
+		_ = b.zips.Remove(b.tmpName)
+	}
 	b.closeRoots()
 }
 
 func (b *ZipBuilder) closeRoots() {
-	_ = b.zips.Close()
+	if b.zips != nil {
+		_ = b.zips.Close()
+	}
 	_ = b.uploads.Close()
 }
 

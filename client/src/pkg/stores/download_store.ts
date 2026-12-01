@@ -19,6 +19,8 @@ let latestRead = 0;
 export const useDownloadStore = defineStore("download", {
     state: () => ({
         downloads: [] as Download[],
+        // The largest zip the server builds. 0 until the first read.
+        maxZipBytes: 0,
     }),
     getters: {
         // The zips that build, and the ready zips the user did not download yet. The header badge shows it.
@@ -43,6 +45,7 @@ export const useDownloadStore = defineStore("download", {
                     }
                 }
                 this.downloads = response.downloads;
+                this.maxZipBytes = response.max_zip_bytes;
             } catch (error) {
                 if (read !== latestRead) return;
                 if (!(error instanceof ApiError && error.isNetworkError)) {

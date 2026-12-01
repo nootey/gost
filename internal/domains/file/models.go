@@ -1,6 +1,7 @@
 package file
 
 import (
+	"context"
 	"encoding/json"
 	"gost/internal/apperr"
 	"gost/internal/utils"
@@ -276,8 +277,9 @@ const (
 	DownloadFailed   DownloadState = "failed"
 )
 
-// Download is a zip of a folder or many items. Error says why a failed zip failed. ExpiresAt is when the sweep
-// removes it. Downloaded is true once the user got the ready zip.
+// Download is a zip of a folder or many items. Error says why a failed zip failed. SizeBytes is the bytes of the files
+// in it while it builds, and the size of the zip once ready. ExpiresAt is when the sweep removes it. Downloaded is
+// true once the user got the ready zip.
 type Download struct {
 	ID         int64         `json:"id"`
 	Name       string        `json:"name"`
@@ -287,6 +289,28 @@ type Download struct {
 	CreatedAt  time.Time     `json:"created_at"`
 	ExpiresAt  time.Time     `json:"expires_at"`
 	Downloaded bool          `json:"downloaded"`
+}
+
+// ZipStreamReason says why a zip streams straight to the browser instead of being built.
+type ZipStreamReason string
+
+const (
+	ZipOverCap ZipStreamReason = "over_cap"
+	ZipNoRoom  ZipStreamReason = "no_room"
+)
+
+// ZipRequest is what a zip request led to: a download that a job builds, or, with no Download, a zip that streams for
+// the reason in Stream.
+type ZipRequest struct {
+	Name     string
+	Download *Download
+	Stream   ZipStreamReason
+}
+
+// ZipStream is a zip that goes straight to the browser. Write sends it, and stops when ctx ends.
+type ZipStream struct {
+	Name  string
+	Write func(ctx context.Context, w io.Writer) error
 }
 
 // zipFolder is a folder the zip job still has to read, with its path in the zip.
@@ -306,14 +330,18 @@ type scaledCopy struct {
 	none  error
 }
 
+// DownloadResponse holds the download a job builds, or Stream true when the zip streams instead: the client then loads
+// the stream route with the same ids.
 type DownloadResponse struct {
 	apperr.SuccessResponse
-	Download *Download `json:"download"`
+	Download *Download `json:"download,omitempty"`
+	Stream   bool      `json:"stream,omitempty"`
 }
 
-// DownloadList is the user's newest downloads, newest first.
+// DownloadList is the user's newest downloads, newest first. MaxZipBytes is the largest zip the server builds.
 type DownloadList struct {
-	Downloads []*Download `json:"downloads"`
+	Downloads   []*Download `json:"downloads"`
+	MaxZipBytes int64       `json:"max_zip_bytes"`
 }
 
 // PasteRequest moves or copies the items into one folder. A missing or null ParentID means the root.

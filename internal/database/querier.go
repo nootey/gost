@@ -24,6 +24,7 @@ type Querier interface {
 	// Adds a copy of each live item in ids to the folder, marked as copying. keys[i] is the new storage key of ids[i],
 	// empty for a folder. A parent_id of 0 means the root.
 	CreateCopyRoots(ctx context.Context, arg CreateCopyRootsParams) ([]int64, error)
+	// size_bytes is the bytes of the files in the zip. The finish writes the size of the zip.
 	CreateDownload(ctx context.Context, arg CreateDownloadParams) (Download, error)
 	CreateFile(ctx context.Context, arg CreateFileParams) (File, error)
 	CreateFolder(ctx context.Context, arg CreateFolderParams) (File, error)
@@ -145,11 +146,11 @@ type Querier interface {
 	ListUserPermissions(ctx context.Context, userID int64) ([]string, error)
 	// The users with items in the trash longer than retention_days that are not marked for a permanent delete yet.
 	ListUsersWithExpiredTrash(ctx context.Context, retentionDays int32) ([]int64, error)
+	// Makes zip requests run one at a time, so two at once cannot both pass the limit on building zips, or both count on
+	// the same free disk space. The two-key form never meets the one-key tree locks (LockUserTree).
+	LockDownloads(ctx context.Context) error
 	// Locks the live items in ids, so a rename cannot change a name before a move or a copy checks it.
 	LockLiveItems(ctx context.Context, arg LockLiveItemsParams) ([]LockLiveItemsRow, error)
-	// Makes one user's zip requests run one at a time, so two at once cannot both pass the limit on building zips.
-	// FOR NO KEY UPDATE does not block the foreign key checks of rows that point at the user.
-	LockUserDownloads(ctx context.Context, userID int64) error
 	// Makes one user's tree changes run one at a time. Each transaction that changes the tree runs it first.
 	LockUserTree(ctx context.Context, userID int64) error
 	// Adds one "file" audit row per item in ids. The metadata holds the item's name and its folder's name as they are
@@ -187,6 +188,8 @@ type Querier interface {
 	// A null limit removes it. A root user, whose role has root_access, stays out, like in the users list: no admin
 	// manages it.
 	SetStorageLimit(ctx context.Context, arg SetStorageLimitParams) (User, error)
+	// The bytes of the files in the zips that still build, of all users. Their jobs still write them to the disk.
+	SumBuildingDownloadBytes(ctx context.Context) (int64, error)
 	// The bytes the user's folder copies still have to add. It picks the rows the way the copy job does (ListCopyFolders,
 	// ListUncopiedChildren): under each copy folder, each live source row with no copy in it yet, and all under such a
 	// row when it is a folder. A row that still copies is left out with all under it, because the job skips it. A file

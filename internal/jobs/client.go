@@ -30,9 +30,10 @@ const (
 	jobTimeout = 50 * time.Minute
 
 	// QueueDownloads holds the zip jobs. A zip of a big folder runs for minutes, so it gets its own queue and does not
-	// hold the workers that trash, purge and copy use. One worker also keeps two zips from fighting over the disk.
+	// hold the workers that trash, purge and copy use. It has more workers than the zips one user can have building,
+	// so a big zip does not make the other zips wait.
 	QueueDownloads     = "downloads"
-	maxDownloadWorkers = 1
+	maxDownloadWorkers = 4
 )
 
 // InserterInterface adds a job inside the caller's transaction, so a rollback drops the job too.

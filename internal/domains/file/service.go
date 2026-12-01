@@ -13,11 +13,13 @@ import (
 	"gost/internal/jobs"
 	"gost/internal/uploads"
 	"gost/internal/utils"
+	"io"
 	"io/fs"
 	"maps"
 	"path/filepath"
 	"slices"
 	"strings"
+	"syscall"
 	"time"
 
 	"github.com/riverqueue/river/rivertype"
@@ -152,6 +154,9 @@ var noExtra = json.RawMessage("{}")
 // zipFailedMessage is what the client shows for a zip whose job failed for good.
 const zipFailedMessage = "the zip could not be built"
 
+// zipNoSpaceMessage is what the client shows for a zip that filled the disk. A new request finds less room and streams.
+const zipNoSpaceMessage = "the server ran out of disk space. Download it again to get it straight to your browser"
+
 // A parentID of 0 means the root folder.
 type FileServiceInterface interface {
 	StartUpload(ctx context.Context, userID, parentID int64, uploadID, name string, size int64) error
@@ -175,7 +180,8 @@ type FileServiceInterface interface {
 	OpenFile(ctx context.Context, userID, id int64) (*FileContent, error)
 	OpenThumbnail(ctx context.Context, userID, id int64) (*FileContent, error)
 	OpenPreview(ctx context.Context, userID, id int64) (*FileContent, error)
-	RequestZip(ctx context.Context, userID int64, ids []int64) (*Download, error)
+	RequestZip(ctx context.Context, userID int64, ids []int64) (*ZipRequest, error)
+	OpenZipStream(ctx context.Context, userID int64, ids []int64) (*ZipStream, error)
 	ListDownloads(ctx context.Context, userID int64) ([]*Download, error)
 	RemoveDownload(ctx context.Context, userID, id int64) error
 	OpenZip(ctx context.Context, userID, id int64) (*FileContent, error)
@@ -873,34 +879,46 @@ func (s *FileService) OpenPreview(ctx context.Context, userID, id int64) (*FileC
 	return s.openScaledCopy(ctx, userID, id, previews)
 }
 
-// RequestZip adds a zip download of the items and its build job. It is all or none, the same as Trash. It changes no
-// item, so it takes no tree lock, and it reads the items before the transaction. The user lock keeps two requests at
-// once from both passing the limit on building zips.
-func (s *FileService) RequestZip(ctx context.Context, userID int64, ids []int64) (*Download, error) {
-	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
-
-	items, err := s.queries.ListLiveItems(ctx, database.ListLiveItemsParams{UserID: userID, Ids: ids})
+// RequestZip adds a zip download of the items and its build job. A zip whose files pass the cap, or that the disk has
+// no room for, gets no download: the answer says to stream it. The free space must hold the zips that still build and
+// the disk reserve as well. It is all or none, the same as Trash. It changes no item, so it takes no tree lock, and it
+// reads the items and their size before the transaction. The downloads lock keeps two requests at once from both
+// passing the limit on building zips, or both counting on the same free space.
+func (s *FileService) RequestZip(ctx context.Context, userID int64, ids []int64) (*ZipRequest, error) {
+	ids, name, err := s.zipItems(ctx, userID, ids)
 	if err != nil {
 		return nil, err
 	}
-	if len(items) != len(ids) {
-		return nil, errItemNotFound
+	tree, err := s.queries.SumTreeBytes(ctx, database.SumTreeBytesParams{UserID: userID, Ids: ids})
+	if err != nil {
+		return nil, err
 	}
-	for _, item := range items {
-		if item.CopyRequestedAt.Valid {
-			return nil, apperr.New(apperr.KindConflict, item.Name+" is still copying")
-		}
+	if tree.SizeBytes > s.download.MaxZipMB<<20 {
+		s.logger.Info("a zip streams instead", zap.Int64("user_id", userID), zap.String("reason", string(ZipOverCap)),
+			zap.Int64("bytes", tree.SizeBytes))
+		return &ZipRequest{Name: name, Stream: ZipOverCap}, nil
 	}
-	name, err := s.zipName(ctx, userID, items)
+
+	_, free, err := utils.DiskSpace(s.cfg.Dir)
 	if err != nil {
 		return nil, err
 	}
 
 	var dl database.Download
+	var noRoom bool
 	err = utils.InTx(ctx, s.db, func(tx *sql.Tx) error {
 		q := s.queries.WithTx(tx)
-		if err := q.LockUserDownloads(ctx, userID); err != nil {
+		if err := q.LockDownloads(ctx); err != nil {
 			return err
+		}
+
+		pending, err := q.SumBuildingDownloadBytes(ctx)
+		if err != nil {
+			return err
+		}
+		if free-pending-s.download.ZipDiskReserveMB<<20 < tree.SizeBytes {
+			noRoom = true
+			return nil
 		}
 
 		building, err := q.CountBuildingDownloads(ctx, userID)
@@ -911,7 +929,9 @@ func (s *FileService) RequestZip(ctx context.Context, userID int64, ids []int64)
 			return errTooManyZips
 		}
 
-		dl, err = q.CreateDownload(ctx, database.CreateDownloadParams{UserID: userID, Name: name, ItemIds: ids})
+		dl, err = q.CreateDownload(ctx, database.CreateDownloadParams{
+			UserID: userID, Name: name, ItemIds: ids, SizeBytes: tree.SizeBytes,
+		})
 		if err != nil {
 			return err
 		}
@@ -921,7 +941,44 @@ func (s *FileService) RequestZip(ctx context.Context, userID int64, ids []int64)
 	if err != nil {
 		return nil, err
 	}
-	return toDownloadModel(dl), nil
+	if noRoom {
+		s.logger.Info("a zip streams instead", zap.Int64("user_id", userID), zap.String("reason", string(ZipNoRoom)),
+			zap.Int64("bytes", tree.SizeBytes))
+		return &ZipRequest{Name: name, Stream: ZipNoRoom}, nil
+	}
+	return &ZipRequest{Name: name, Download: toDownloadModel(dl)}, nil
+}
+
+// OpenZipStream checks the items of a zip that goes straight to the browser, the same as RequestZip. Its Write reads
+// the folders as it goes, the same as BuildZip, with no cap and no file on disk. The client streams a zip when
+// RequestZip says so, but any zip can stream.
+func (s *FileService) OpenZipStream(ctx context.Context, userID int64, ids []int64) (*ZipStream, error) {
+	ids, name, err := s.zipItems(ctx, userID, ids)
+	if err != nil {
+		return nil, err
+	}
+
+	write := func(ctx context.Context, w io.Writer) error {
+		zb, err := utils.NewZipStream(s.cfg.Dir, w)
+		if err != nil {
+			return err
+		}
+		defer zb.Abort()
+
+		files, folders, err := s.writeZip(ctx, zb, userID, ids)
+		var size int64
+		if err == nil {
+			size, err = zb.FinishStream()
+		}
+		if err != nil {
+			s.logger.Info("a streamed zip stopped", zap.Int64("user_id", userID), zap.Error(err))
+			return err
+		}
+		s.logger.Info("streamed a zip", zap.Int64("user_id", userID), zap.Int64("files", files),
+			zap.Int64("folders", folders), zap.Int64("bytes", size))
+		return nil
+	}
+	return &ZipStream{Name: name, Write: write}, nil
 }
 
 func (s *FileService) ListDownloads(ctx context.Context, userID int64) ([]*Download, error) {
@@ -1427,25 +1484,36 @@ func (s *FileService) BuildZip(ctx context.Context, userID, downloadID int64) er
 	})
 
 	files, folders, err := s.writeZip(ctx, zb, userID, dl.ItemIds)
+	var key string
+	var size int64
+	if err == nil {
+		key, size, err = zb.Finish()
+	}
 	if errors.Is(err, errZipRemoved) {
 		s.logger.Info("stopped a zip whose download was removed", zap.Int64("user_id", userID),
 			zap.Int64("download_id", downloadID))
 		return nil
 	}
 	if errors.Is(err, utils.ErrZipTooLarge) {
-		// Another run would stop at the same place, so the zip fails now.
+		// The files grew since the request. Another run would stop at the same place, so the zip fails now.
 		s.logger.Info("stopped a zip over the size cap", zap.Int64("user_id", userID), zap.Int64("download_id", downloadID))
+		msg := fmt.Sprintf("the zip grew past the %s limit. Download it again to get it straight to your browser",
+			utils.FormatSize(s.download.MaxZipMB<<20))
 		return s.queries.FailDownload(ctx, database.FailDownloadParams{
-			Error:  sql.NullString{String: fmt.Sprintf("the zip is larger than the %d MB limit", s.download.MaxZipMB), Valid: true},
+			Error:  sql.NullString{String: msg, Valid: true},
 			ID:     downloadID,
 			UserID: userID,
 		})
 	}
-	if err != nil {
-		return err
+	if errors.Is(err, syscall.ENOSPC) {
+		// Another run would most likely fill the disk again.
+		s.logger.Warn("a zip ran out of disk space", zap.Int64("user_id", userID), zap.Int64("download_id", downloadID))
+		return s.queries.FailDownload(ctx, database.FailDownloadParams{
+			Error:  sql.NullString{String: zipNoSpaceMessage, Valid: true},
+			ID:     downloadID,
+			UserID: userID,
+		})
 	}
-
-	key, size, err := zb.Finish()
 	if err != nil {
 		return err
 	}
@@ -2151,6 +2219,30 @@ func (s *FileService) insertCopies(ctx context.Context, add database.InsertCopie
 		return err
 	})
 	return added, err
+}
+
+// zipItems checks the items of a zip: all live, and none still copying. It returns the ids sorted, each once, and the
+// name of the zip.
+func (s *FileService) zipItems(ctx context.Context, userID int64, ids []int64) ([]int64, string, error) {
+	ids = slices.Compact(slices.Sorted(slices.Values(ids)))
+
+	items, err := s.queries.ListLiveItems(ctx, database.ListLiveItemsParams{UserID: userID, Ids: ids})
+	if err != nil {
+		return nil, "", err
+	}
+	if len(items) != len(ids) {
+		return nil, "", errItemNotFound
+	}
+	for _, item := range items {
+		if item.CopyRequestedAt.Valid {
+			return nil, "", apperr.New(apperr.KindConflict, item.Name+" is still copying")
+		}
+	}
+	name, err := s.zipName(ctx, userID, items)
+	if err != nil {
+		return nil, "", err
+	}
+	return ids, name, nil
 }
 
 // zipName names a zip after its one item, else after the folder the items are in. Items from more than one folder

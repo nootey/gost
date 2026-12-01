@@ -47,7 +47,7 @@ const visible = defineModel<boolean>("visible", { required: true });
 
 const downloadStore = useDownloadStore();
 const fileStore = useFileStore();
-const { downloads } = storeToRefs(downloadStore);
+const { downloads, maxZipBytes } = storeToRefs(downloadStore);
 
 const removing = ref<number[]>([]);
 
@@ -125,5 +125,13 @@ async function remove(id: number): Promise<void> {
                 />
             </li>
         </ul>
+        <p v-if="maxZipBytes > 0" class="mt-2 flex gap-2 border-t border-edge pt-3 text-xs text-fg-subtle">
+            <i class="pi pi-info-circle mt-0.5 shrink-0 text-xs" />
+            <span>
+                The server builds zips up to {{ vueHelper.formatBytes(maxZipBytes) }}. A bigger zip, or one the server
+                has no disk space for, streams straight to your browser. A streamed zip shows no total size, and it
+                cannot resume if it stops.
+            </span>
+        </p>
     </Dialog>
 </template>

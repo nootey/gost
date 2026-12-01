@@ -21,6 +21,7 @@ func TestLoadEnvOverrides(t *testing.T) {
 	t.Setenv("DOWNLOAD_TIMEOUT_SECONDS", "120")
 	t.Setenv("DOWNLOAD_MAX_ZIP_MB", "500")
 	t.Setenv("DOWNLOAD_ZIP_CHECK_SECONDS", "5")
+	t.Setenv("DOWNLOAD_ZIP_DISK_RESERVE_MB", "0")
 
 	if err := Load(); err != nil {
 		t.Fatalf("Load() error = %v", err)
@@ -51,8 +52,9 @@ func TestLoadEnvOverrides(t *testing.T) {
 	if c.Upload.Dir != "/data/uploads" || c.Upload.TimeoutSeconds != 900 {
 		t.Errorf("Upload = %+v, want dir /data/uploads timeout 900s", c.Upload)
 	}
-	if c.Download.TimeoutSeconds != 120 || c.Download.MaxZipMB != 500 || c.Download.ZipCheckSeconds != 5 {
-		t.Errorf("Download = %+v, want timeout 120s max zip 500 MB zip check 5s", c.Download)
+	if c.Download.TimeoutSeconds != 120 || c.Download.MaxZipMB != 500 || c.Download.ZipCheckSeconds != 5 ||
+		c.Download.ZipDiskReserveMB != 0 {
+		t.Errorf("Download = %+v, want timeout 120s max zip 500 MB zip check 5s disk reserve 0 MB", c.Download)
 	}
 	want := []string{"https://a.example", "https://b.example"}
 	if len(c.Cors.AllowedOrigins) != len(want) {
@@ -89,8 +91,9 @@ func TestLoadDefaults(t *testing.T) {
 	if c.Upload.Dir != "./storage/uploads" || c.Upload.TimeoutSeconds != 300 {
 		t.Errorf("Upload = %+v, want dir ./storage/uploads timeout 300s", c.Upload)
 	}
-	if c.Download.TimeoutSeconds != 3600 || c.Download.MaxZipMB != 10240 || c.Download.ZipCheckSeconds != 1 {
-		t.Errorf("Download = %+v, want timeout 3600s max zip 10240 MB zip check 1s", c.Download)
+	if c.Download.TimeoutSeconds != 3600 || c.Download.MaxZipMB != 25600 || c.Download.ZipCheckSeconds != 1 ||
+		c.Download.ZipDiskReserveMB != 1024 {
+		t.Errorf("Download = %+v, want timeout 3600s max zip 25600 MB zip check 1s disk reserve 1024 MB", c.Download)
 	}
 }
 

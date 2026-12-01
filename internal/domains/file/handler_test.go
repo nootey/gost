@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"fmt"
 	"gost/config"
 	"gost/internal/apperr"
 	"gost/internal/domains/file"
@@ -12,6 +13,7 @@ import (
 	"gost/internal/uploads"
 	"gost/internal/utils"
 	"gost/mocks"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
@@ -45,7 +47,7 @@ func (suite *FileHandlerTestSuite) SetupTest() {
 	suite.mockService = mocks.NewMockFileServiceInterface(suite.T())
 	suite.uploadDir = suite.T().TempDir()
 	resp := apperr.NewResponder(zap.NewNop())
-	suite.handler = file.NewFileHandler(suite.mockService, config.DownloadConfig{TimeoutSeconds: 60}, resp)
+	suite.handler = file.NewFileHandler(suite.mockService, config.DownloadConfig{TimeoutSeconds: 60, MaxZipMB: 25600}, resp)
 	uploadHandler, err := uploads.NewHandler(suite.uploadDir, "/uploads/", suite.handler.UploadHooks(), resp, zap.NewNop())
 	suite.Require().NoError(err)
 
@@ -79,6 +81,7 @@ func (suite *FileHandlerTestSuite) SetupTest() {
 	suite.router.Post("/trash/purge", suite.handler.Purge)
 	suite.router.Post("/downloads", suite.handler.RequestZip)
 	suite.router.Get("/downloads", suite.handler.ListDownloads)
+	suite.router.Get("/downloads/stream", suite.handler.StreamZip)
 	suite.router.Delete("/downloads/{id}", suite.handler.RemoveDownload)
 	suite.router.Get("/downloads/{id}/file", suite.handler.DownloadZip)
 }
@@ -1155,7 +1158,10 @@ func (suite *FileHandlerTestSuite) getPath(path string, authenticated bool) *htt
 func (suite *FileHandlerTestSuite) TestRequestZip_Success() {
 	suite.mockService.EXPECT().
 		RequestZip(mock.Anything, testUserID, []int64{5, 3}).
-		Return(&file.Download{ID: 9, Name: "Docs.zip", State: file.DownloadBuilding}, nil).
+		Return(&file.ZipRequest{
+			Name:     "Docs.zip",
+			Download: &file.Download{ID: 9, Name: "Docs.zip", State: file.DownloadBuilding},
+		}, nil).
 		Once()
 
 	w := suite.postItems("/downloads", `{"ids":[5,3]}`, true)
@@ -1164,9 +1170,31 @@ func (suite *FileHandlerTestSuite) TestRequestZip_Success() {
 	var resp file.DownloadResponse
 	suite.Require().NoError(json.Unmarshal(w.Body.Bytes(), &resp))
 	suite.Equal("Preparing Docs.zip.", resp.Message)
+	suite.False(resp.Stream)
 	suite.Require().NotNil(resp.Download)
 	suite.Equal(int64(9), resp.Download.ID)
 	suite.Equal(file.DownloadBuilding, resp.Download.State)
+}
+
+// A zip with no download streams. The message says why, with the cap as the client shows sizes.
+func (suite *FileHandlerTestSuite) TestRequestZip_Streams() {
+	cases := map[file.ZipStreamReason]string{
+		file.ZipOverCap: "Docs.zip downloads straight to your browser, because it is larger than the 25 GB limit for zips the server builds.",
+		file.ZipNoRoom:  "Docs.zip downloads straight to your browser, because the server has no disk space to build it.",
+	}
+	for reason, msg := range cases {
+		suite.mockService.EXPECT().
+			RequestZip(mock.Anything, testUserID, []int64{5}).
+			Return(&file.ZipRequest{Name: "Docs.zip", Stream: reason}, nil).
+			Once()
+
+		w := suite.postItems("/downloads", `{"ids":[5]}`, true)
+
+		suite.Equal(http.StatusOK, w.Code, reason)
+		var raw map[string]any
+		suite.Require().NoError(json.Unmarshal(w.Body.Bytes(), &raw))
+		suite.Equal(map[string]any{"title": "Success", "message": msg, "stream": true}, raw, reason)
+	}
 }
 
 func (suite *FileHandlerTestSuite) TestRequestZip_InvalidIDs() {
@@ -1224,6 +1252,7 @@ func (suite *FileHandlerTestSuite) TestListDownloads_Success() {
 	suite.True(resp.Downloads[0].Downloaded)
 	suite.Equal(expires, resp.Downloads[0].ExpiresAt)
 	suite.Equal(file.DownloadBuilding, resp.Downloads[1].State)
+	suite.Equal(int64(25600<<20), resp.MaxZipBytes)
 }
 
 // An empty list is an empty array, not null, so the client needs no check.
@@ -1233,7 +1262,7 @@ func (suite *FileHandlerTestSuite) TestListDownloads_Empty() {
 	w := suite.getPath("/downloads", true)
 
 	suite.Equal(http.StatusOK, w.Code)
-	suite.JSONEq(`{"downloads":[]}`, w.Body.String())
+	suite.JSONEq(`{"downloads":[],"max_zip_bytes":26843545600}`, w.Body.String())
 }
 
 func (suite *FileHandlerTestSuite) TestListDownloads_Unauthenticated() {
@@ -1446,6 +1475,70 @@ func (suite *FileHandlerTestSuite) TestDownloadZip_Unauthenticated() {
 	w := suite.getPath("/downloads/9/file", false)
 
 	suite.Equal(http.StatusUnauthorized, w.Code)
+}
+
+// The zip goes out as it is written, as an attachment with no length, and no cache keeps it.
+func (suite *FileHandlerTestSuite) TestStreamZip_Success() {
+	suite.mockService.EXPECT().
+		OpenZipStream(mock.Anything, testUserID, []int64{5, 3}).
+		Return(&file.ZipStream{Name: "Docs.zip", Write: func(_ context.Context, w io.Writer) error {
+			_, err := io.WriteString(w, "PK zip")
+			return err
+		}}, nil).
+		Once()
+
+	w := suite.getPath("/downloads/stream?ids=5&ids=3", true)
+
+	suite.Equal(http.StatusOK, w.Code)
+	suite.Equal("PK zip", w.Body.String())
+	suite.Equal("application/zip", w.Header().Get("Content-Type"))
+	suite.Equal("attachment; filename=Docs.zip", w.Header().Get("Content-Disposition"))
+	suite.Equal("nosniff", w.Header().Get("X-Content-Type-Options"))
+	suite.Equal("sandbox", w.Header().Get("Content-Security-Policy"))
+	suite.Equal("no-store", w.Header().Get("Cache-Control"))
+	suite.Empty(w.Header().Get("Content-Length"))
+}
+
+func (suite *FileHandlerTestSuite) TestStreamZip_InvalidIDs() {
+	tooMany := strings.Repeat("ids=1&", 100) + "ids=1"
+	for _, query := range []string{"", "?ids=", "?ids=0", "?ids=-1", "?ids=x", "?ids=5&ids=", "?" + tooMany} {
+		w := suite.getPath("/downloads/stream"+query, true)
+
+		suite.Equal(http.StatusBadRequest, w.Code, query)
+		suite.Equal("invalid ids", suite.errorMessage(w), query)
+	}
+}
+
+func (suite *FileHandlerTestSuite) TestStreamZip_Unauthenticated() {
+	w := suite.getPath("/downloads/stream?ids=5", false)
+
+	suite.Equal(http.StatusUnauthorized, w.Code)
+}
+
+// An error before the first byte gets a normal error answer.
+func (suite *FileHandlerTestSuite) TestStreamZip_ServiceError() {
+	suite.mockService.EXPECT().
+		OpenZipStream(mock.Anything, testUserID, []int64{5}).
+		Return(nil, apperr.New(apperr.KindNotFound, "item not found")).
+		Once()
+
+	w := suite.getPath("/downloads/stream?ids=5", true)
+
+	suite.Equal(http.StatusNotFound, w.Code)
+	suite.Equal("item not found", suite.errorMessage(w))
+}
+
+// An error after the first byte aborts the connection, so the browser does not keep a cut zip as a whole one.
+func (suite *FileHandlerTestSuite) TestStreamZip_FailsMidStream() {
+	suite.mockService.EXPECT().
+		OpenZipStream(mock.Anything, testUserID, []int64{5}).
+		Return(&file.ZipStream{Name: "Docs.zip", Write: func(_ context.Context, w io.Writer) error {
+			_, _ = io.WriteString(w, "PK")
+			return fmt.Errorf("read failed: %w", assert.AnError)
+		}}, nil).
+		Once()
+
+	suite.PanicsWithValue(http.ErrAbortHandler, func() { suite.getPath("/downloads/stream?ids=5", true) })
 }
 
 func (suite *FileHandlerTestSuite) postItems(path, body string, authenticated bool) *httptest.ResponseRecorder {
