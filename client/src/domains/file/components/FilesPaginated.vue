@@ -11,14 +11,17 @@ import { folderRoute, joinDir } from "../../../pkg/utils/folder_route.ts";
 import { isViewable, itemView, shownName } from "../../../pkg/utils/item_view.ts";
 import { useClipboardKeys } from "../../../pkg/utils/use_clipboard_keys.ts";
 import { ORDER_BY_SORT_ORDER, useCursorPager } from "../../../pkg/utils/use_cursor_pager.ts";
+import { useItemDrag } from "../../../pkg/utils/use_item_drag.ts";
 import { useRowMenu } from "../../../pkg/utils/use_row_menu.ts";
 import { useViewRoute } from "../../../pkg/utils/use_view_route.ts";
 import DetailsDialog from "./DetailsDialog.vue";
+import DragGhost from "./DragGhost.vue";
 import ItemIcon from "./ItemIcon.vue";
 import FileViewer from "./FileViewer.vue";
 import RenameDialog from "./RenameDialog.vue";
 import type {
     DataTablePageEvent,
+    DataTablePassThroughMethodOptions,
     DataTableRowContextMenuEvent,
     DataTableSelectAllChangeEvent,
     DataTableSortEvent,
@@ -49,6 +52,10 @@ const SEARCH_DELAY_MS = 300;
 
 // PrimeVue cannot turn off the checkbox of one row, so a copying row hides its own.
 const COPYING_ROW = "[&>td[data-p-selection-column=true]>*]:invisible";
+
+// A folder row lights up while dragged items hover over it.
+const FOLDER_ROW =
+    "data-drop-over:bg-accent-soft data-drop-over:outline-2 data-drop-over:-outline-offset-2 data-drop-over:outline-accent";
 
 const CLIPBOARD_VIEWS: Record<ClipboardMode, { verb: string; icon: string }> = {
     cut: { verb: "cut", icon: "pi pi-file-export" },
@@ -98,6 +105,9 @@ const clipboardLabel = computed<string>(() => {
     const count = clipboardStore.count;
     return `${count} ${count === 1 ? "item" : "items"} ${clipboardView.value.verb}`;
 });
+
+const { lifted, dragged, pointer, end, press } = useItemDrag<StoredFile>(moveInto);
+const draggedIds = computed<Set<number>>(() => new Set(dragged.value.map((item) => item.id)));
 
 const renameVisible = ref<boolean>(false);
 const renameTarget = ref<StoredFile | null>(null);
@@ -177,8 +187,28 @@ function openRoute(item: StoredFile): RouteLocationRaw | null {
 
 function rowClass(item: StoredFile): string {
     if (item.is_copying) return COPYING_ROW;
-    if (clipboardStore.isCut(item.id)) return "opacity-50";
-    return item.is_hidden ? "opacity-60" : "";
+    const classes: string[] = [];
+    if (item.is_folder) classes.push(FOLDER_ROW);
+    if (draggedIds.value.has(item.id)) classes.push("opacity-40");
+    else if (clipboardStore.isCut(item.id)) classes.push("opacity-50");
+    else if (item.is_hidden) classes.push("opacity-60");
+    return classes.join(" ");
+}
+
+// The table is lazy, so a row's index is its place in files. A folder row is a drop target, and a press on any row can
+// start a drag. A copying row is neither.
+function rowAttrs({ context }: DataTablePassThroughMethodOptions): Record<string, unknown> {
+    const item = files.value[context.index];
+    if (!item || item.is_copying) return {};
+    const attrs: Record<string, unknown> = { onPointerdown: (event: PointerEvent) => press(event, dragTargets(item)) };
+    if (item.is_folder) attrs["data-drop-folder"] = item.id;
+    return attrs;
+}
+
+// A drag of a selected row takes the whole selection, like the row menu. A drag of any other row takes that row only.
+function dragTargets(item: StoredFile): StoredFile[] {
+    if (selection.value.some((selected) => selected.id === item.id)) return selection.value;
+    return [item];
 }
 
 function onSelectionChange(rows: StoredFile[]): void {
@@ -297,6 +327,16 @@ function copyMenuTargets(): void {
     putItems("copy", menuTargets.value);
 }
 
+async function moveInto(items: StoredFile[], folderId: number | null): Promise<void> {
+    try {
+        const response = await fileStore.move({ ids: items.map((item) => item.id), parent_id: folderId });
+        toastStore.successResponseToast(response);
+    } catch (error) {
+        toastStore.errorResponseToast(error);
+    }
+    await getData();
+}
+
 // A paste that works clears the clipboard, for a cut and for a copy. A paste that fails keeps it, so the user can
 // fix the cause and paste again.
 async function paste(): Promise<void> {
@@ -355,6 +395,7 @@ defineExpose({ refresh });
             current-page-report-template="{first}–{last}"
             table-class="table-fixed"
             :row-class="rowClass"
+            :pt="{ bodyRow: rowAttrs }"
             context-menu
             @page="onPage"
             @sort="onSort"
@@ -596,5 +637,6 @@ defineExpose({ refresh });
         <RenameDialog v-model:visible="renameVisible" :item="renameTarget" @renamed="getData" />
         <DetailsDialog v-model:visible="detailsVisible" :item="detailsTarget" :dir="dir" />
         <FileViewer :items="files" />
+        <DragGhost :items="lifted" :pointer="pointer" :end="end" />
     </div>
 </template>
