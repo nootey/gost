@@ -44,7 +44,7 @@ const sortOrder = ref<number>(1);
 const showHidden = ref<boolean>(settingsStore.settings.show_hidden);
 
 const selection = ref<Favorite[]>([]);
-const { menuTarget, menuTargets, showMenu } = useRowMenu(selection, "rowMenu");
+const { menuTarget, menuTargets, showMenu, openMenu } = useRowMenu(selection, "rowMenu");
 
 const detailsVisible = ref<boolean>(false);
 const detailsTarget = ref<Favorite | null>(null);
@@ -230,7 +230,9 @@ onMounted(getData);
             <template #empty>
                 <div class="flex flex-col items-center gap-1 py-8 text-center">
                     <span class="font-medium text-fg">No favorites yet</span>
-                    <span class="text-sm text-fg-muted">Right-click an item in Files and pick "Add to favorites".</span>
+                    <span class="text-sm text-fg-muted">
+                        Open the menu of an item in Files and pick "Add to favorites".
+                    </span>
                 </div>
             </template>
 
@@ -300,7 +302,7 @@ onMounted(getData);
                 </template>
             </Column>
 
-            <Column header="Size" sort-field="size" sortable header-class="w-28">
+            <Column header="Size" sort-field="size" sortable header-class="w-24 sm:w-28">
                 <template #body="{ data }">
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ itemView(data).size }}
@@ -319,6 +321,20 @@ onMounted(getData);
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ vueHelper.formatDate(data.created_at, settingsStore.settings.use_24_hour_clock) }}
                     </span>
+                </template>
+            </Column>
+
+            <Column header-class="w-12" body-class="pr-2 pl-0 text-right">
+                <template #body="{ data }">
+                    <Button
+                        icon="pi pi-ellipsis-v"
+                        severity="secondary"
+                        variant="text"
+                        rounded
+                        aria-haspopup="true"
+                        :aria-label="`Actions for ${data.name}`"
+                        @click="openMenu($event, data)"
+                    />
                 </template>
             </Column>
         </DataTable>

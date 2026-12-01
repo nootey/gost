@@ -32,7 +32,7 @@ const items = ref<RecentFile[]>([]);
 const loading = ref<boolean>(true);
 
 // The list has no bulk actions, so nothing is ever selected, and the menu acts on the row it opened on.
-const { menuTarget, showMenu } = useRowMenu(ref<RecentFile[]>([]), "rowMenu");
+const { menuTarget, showMenu, openMenu } = useRowMenu(ref<RecentFile[]>([]), "rowMenu");
 
 const detailsVisible = ref<boolean>(false);
 const detailsTarget = ref<RecentFile | null>(null);
@@ -153,7 +153,7 @@ onMounted(getData);
                 </template>
             </Column>
 
-            <Column header="Size" header-class="w-28">
+            <Column header="Size" header-class="w-24 sm:w-28">
                 <template #body="{ data }">
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ itemView(data).size }}
@@ -166,6 +166,20 @@ onMounted(getData);
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ vueHelper.formatDate(data.updated_at, settingsStore.settings.use_24_hour_clock) }}
                     </span>
+                </template>
+            </Column>
+
+            <Column header-class="w-12" body-class="pr-2 pl-0 text-right">
+                <template #body="{ data }">
+                    <Button
+                        icon="pi pi-ellipsis-v"
+                        severity="secondary"
+                        variant="text"
+                        rounded
+                        aria-haspopup="true"
+                        :aria-label="`Actions for ${data.name}`"
+                        @click="openMenu($event, data)"
+                    />
                 </template>
             </Column>
         </DataTable>

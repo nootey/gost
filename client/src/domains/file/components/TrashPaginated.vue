@@ -32,7 +32,7 @@ const sortField = ref<SortField>("date");
 const sortOrder = ref<number>(-1);
 
 const selection = ref<TrashedFile[]>([]);
-const { menuTarget, menuTargets, showMenu } = useRowMenu(selection, "rowMenu");
+const { menuTarget, menuTargets, showMenu, openMenu } = useRowMenu(selection, "rowMenu");
 
 const pagerTotal = computed<number>(() => total(items.value.length));
 
@@ -225,7 +225,7 @@ onMounted(getData);
                 </template>
             </Column>
 
-            <Column header="Size" sort-field="size" sortable header-class="w-28">
+            <Column header="Size" sort-field="size" sortable header-class="w-24 sm:w-28">
                 <template #body="{ data }">
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ itemView(data).size }}
@@ -244,6 +244,20 @@ onMounted(getData);
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ vueHelper.formatDate(data.trashed_at, settingsStore.settings.use_24_hour_clock) }}
                     </span>
+                </template>
+            </Column>
+
+            <Column header-class="w-12" body-class="pr-2 pl-0 text-right">
+                <template #body="{ data }">
+                    <Button
+                        icon="pi pi-ellipsis-v"
+                        severity="secondary"
+                        variant="text"
+                        rounded
+                        aria-haspopup="true"
+                        :aria-label="`Actions for ${data.name}`"
+                        @click="openMenu($event, data)"
+                    />
                 </template>
             </Column>
         </DataTable>

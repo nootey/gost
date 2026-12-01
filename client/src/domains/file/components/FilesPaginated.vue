@@ -89,7 +89,7 @@ const allSelected = computed<boolean>(
         selectableRows.value.length > 0 &&
         selectableRows.value.every((row) => selection.value.some((item) => item.id === row.id)),
 );
-const { menuTarget, menuTargets, showMenu } = useRowMenu(selection, "rowMenu");
+const { menuTarget, menuTargets, showMenu, openMenu } = useRowMenu(selection, "rowMenu");
 
 const pasting = ref<boolean>(false);
 const canPaste = computed<boolean>(() => clipboardStore.canPasteInto(props.folderId));
@@ -378,32 +378,43 @@ defineExpose({ refresh });
                                 @update:model-value="onSearchInput"
                             />
                         </IconField>
-                        <div class="flex shrink-0 items-center gap-3">
-                            <div v-if="selection.length > 0" class="flex items-center gap-1">
-                                <span class="text-sm tabular-nums text-fg-muted">{{ selection.length }} selected</span>
-                                <Button
-                                    label="Clear"
-                                    icon="pi pi-times"
-                                    size="small"
-                                    severity="secondary"
-                                    variant="text"
-                                    @click="selection = []"
-                                />
-                            </div>
-                            <label
-                                for="show-hidden-switch"
-                                class="flex cursor-pointer items-center gap-2 text-sm text-fg-muted"
-                                title="Show hidden items"
-                            >
-                                <i class="pi pi-eye-slash text-sm" />
-                                <span class="hidden sm:inline">Show hidden</span>
-                                <ToggleSwitch
-                                    v-model="showHidden"
-                                    input-id="show-hidden-switch"
-                                    aria-label="Show hidden items"
-                                    @update:model-value="refresh"
-                                />
-                            </label>
+                        <label
+                            for="show-hidden-switch"
+                            class="flex shrink-0 cursor-pointer items-center gap-2 text-sm text-fg-muted"
+                            title="Show hidden items"
+                        >
+                            <i class="pi pi-eye-slash text-sm" />
+                            <span class="hidden sm:inline">Show hidden</span>
+                            <ToggleSwitch
+                                v-model="showHidden"
+                                input-id="show-hidden-switch"
+                                aria-label="Show hidden items"
+                                @update:model-value="refresh"
+                            />
+                        </label>
+                    </div>
+                    <div
+                        v-if="selection.length > 0"
+                        class="flex items-center justify-between gap-3 rounded-xl bg-inset py-1.5 pr-1.5 pl-3"
+                    >
+                        <span class="text-sm font-medium tabular-nums text-fg">{{ selection.length }} selected</span>
+                        <div class="flex shrink-0 items-center gap-1">
+                            <!-- A selected row opens the menu for the whole selection. -->
+                            <Button
+                                label="Actions"
+                                icon="pi pi-ellipsis-v"
+                                size="small"
+                                aria-haspopup="true"
+                                @click="openMenu($event, selection[0])"
+                            />
+                            <Button
+                                label="Clear"
+                                icon="pi pi-times"
+                                size="small"
+                                severity="secondary"
+                                variant="text"
+                                @click="selection = []"
+                            />
                         </div>
                     </div>
                     <div
@@ -520,7 +531,7 @@ defineExpose({ refresh });
                 </template>
             </Column>
 
-            <Column header="Size" sort-field="size" sortable header-class="w-28">
+            <Column header="Size" sort-field="size" sortable header-class="w-24 sm:w-28">
                 <template #body="{ data }">
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ itemView(data).size }}
@@ -553,6 +564,21 @@ defineExpose({ refresh });
                     <span class="text-sm tabular-nums text-fg-muted">
                         {{ vueHelper.formatDate(data.updated_at, settingsStore.settings.use_24_hour_clock) }}
                     </span>
+                </template>
+            </Column>
+
+            <Column header-class="w-12" body-class="pr-2 pl-0 text-right">
+                <template #body="{ data }">
+                    <Button
+                        v-if="!data.is_copying"
+                        icon="pi pi-ellipsis-v"
+                        severity="secondary"
+                        variant="text"
+                        rounded
+                        aria-haspopup="true"
+                        :aria-label="`Actions for ${data.name}`"
+                        @click="openMenu($event, data)"
+                    />
                 </template>
             </Column>
         </DataTable>
