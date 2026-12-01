@@ -159,9 +159,12 @@ Uploads in progress wait in `UPLOAD_DIR/.partial/`. A job removes the ones that 
 
 One file downloads as it is. A folder or many items download as one zip.
 A background job builds the zip, and the app keeps it for 24 hours.
+A zip over `DOWNLOAD_MAX_ZIP_MB`, or one the disk has no room for, streams straight to the browser instead.
+A streamed zip uses no disk space, but the browser shows no total size, and the download cannot resume.
 
 | Variable | Default | Description |
 |----------|---------|-------------|
-| `DOWNLOAD_TIMEOUT_SECONDS` | `3600` | Time limit for one download request. |
-| `DOWNLOAD_MAX_ZIP_MB` | `10240` | Largest zip the app builds. |
+| `DOWNLOAD_TIMEOUT_SECONDS` | `3600` | Time limit for one download request. A streamed zip has no time limit. |
+| `DOWNLOAD_MAX_ZIP_MB` | `25600` | Largest zip the app builds. |
 | `DOWNLOAD_ZIP_CHECK_SECONDS` | `1` | How often a zip job checks that its download still exists. |
+| `DOWNLOAD_ZIP_DISK_RESERVE_MB` | `1024` | Disk space a zip build leaves free for uploads and the database. |

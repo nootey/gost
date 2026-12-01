@@ -177,8 +177,9 @@ export interface PathEntry {
 // building until the zip job ends, then ready or failed. error says why a failed zip failed.
 export type DownloadState = "building" | "ready" | "failed";
 
-// A zip of a folder or many items. A job builds it, and the downloads list in the header shows it. expires_at is
-// when the server removes it. downloaded is true once the user got the ready zip.
+// A zip of a folder or many items. A job builds it, and the downloads list in the header shows it. size_bytes is the
+// files in it while it builds, and the zip once ready. expires_at is when the server removes it. downloaded is true
+// once the user got the ready zip.
 export interface Download {
     id: number;
     name: string;
@@ -190,14 +191,18 @@ export interface Download {
     downloaded: boolean;
 }
 
+// max_zip_bytes is the largest zip the server builds.
 export interface DownloadList {
     downloads: Download[];
+    max_zip_bytes: number;
 }
 
+// A zip request gives the download a job builds, or stream true when the zip goes straight to the browser instead.
 export interface DownloadResponse {
     title: string;
     message: string;
-    download: Download;
+    download?: Download;
+    stream?: boolean;
 }
 
 // The events of an item's audit log. expired is a purge the trash sweep asked for after 30 days.

@@ -1,9 +1,7 @@
--- name: LockUserDownloads :exec
--- Makes one user's zip requests run one at a time, so two at once cannot both pass the limit on building zips.
--- FOR NO KEY UPDATE does not block the foreign key checks of rows that point at the user.
-SELECT id FROM users
-WHERE id = sqlc.arg(user_id)
-FOR NO KEY UPDATE;
+-- name: LockDownloads :exec
+-- Makes zip requests run one at a time, so two at once cannot both pass the limit on building zips, or both count on
+-- the same free disk space. The two-key form never meets the one-key tree locks (LockUserTree).
+SELECT pg_advisory_xact_lock(hashtext('downloads'), 0);
 
 -- name: CountBuildingDownloads :one
 SELECT COUNT(*) FROM downloads
@@ -11,9 +9,16 @@ WHERE user_id = sqlc.arg(user_id)
   AND ready_at IS NULL
   AND error IS NULL;
 
+-- name: SumBuildingDownloadBytes :one
+-- The bytes of the files in the zips that still build, of all users. Their jobs still write them to the disk.
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM downloads
+WHERE ready_at IS NULL
+  AND error IS NULL;
+
 -- name: CreateDownload :one
-INSERT INTO downloads (user_id, name, item_ids)
-VALUES (sqlc.arg(user_id), sqlc.arg(name), sqlc.arg(item_ids)::bigint[])
+-- size_bytes is the bytes of the files in the zip. The finish writes the size of the zip.
+INSERT INTO downloads (user_id, name, item_ids, size_bytes)
+VALUES (sqlc.arg(user_id), sqlc.arg(name), sqlc.arg(item_ids)::bigint[], sqlc.arg(size_bytes))
     RETURNING *;
 
 -- name: GetDownload :one

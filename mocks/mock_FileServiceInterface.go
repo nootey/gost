@@ -1594,6 +1594,80 @@ func (_c *MockFileServiceInterface_OpenZip_Call) RunAndReturn(run func(ctx conte
 	return _c
 }
 
+// OpenZipStream provides a mock function for the type MockFileServiceInterface
+func (_mock *MockFileServiceInterface) OpenZipStream(ctx context.Context, userID int64, ids []int64) (*file.ZipStream, error) {
+	ret := _mock.Called(ctx, userID, ids)
+
+	if len(ret) == 0 {
+		panic("no return value specified for OpenZipStream")
+	}
+
+	var r0 *file.ZipStream
+	var r1 error
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) (*file.ZipStream, error)); ok {
+		return returnFunc(ctx, userID, ids)
+	}
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) *file.ZipStream); ok {
+		r0 = returnFunc(ctx, userID, ids)
+	} else {
+		if ret.Get(0) != nil {
+			r0 = ret.Get(0).(*file.ZipStream)
+		}
+	}
+	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, []int64) error); ok {
+		r1 = returnFunc(ctx, userID, ids)
+	} else {
+		r1 = ret.Error(1)
+	}
+	return r0, r1
+}
+
+// MockFileServiceInterface_OpenZipStream_Call is a *mock.Call that shadows Run/Return methods with type explicit version for method 'OpenZipStream'
+type MockFileServiceInterface_OpenZipStream_Call struct {
+	*mock.Call
+}
+
+// OpenZipStream is a helper method to define mock.On call
+//   - ctx context.Context
+//   - userID int64
+//   - ids []int64
+func (_e *MockFileServiceInterface_Expecter) OpenZipStream(ctx any, userID any, ids any) *MockFileServiceInterface_OpenZipStream_Call {
+	return &MockFileServiceInterface_OpenZipStream_Call{Call: _e.mock.On("OpenZipStream", ctx, userID, ids)}
+}
+
+func (_c *MockFileServiceInterface_OpenZipStream_Call) Run(run func(ctx context.Context, userID int64, ids []int64)) *MockFileServiceInterface_OpenZipStream_Call {
+	_c.Call.Run(func(args mock.Arguments) {
+		var arg0 context.Context
+		if args[0] != nil {
+			arg0 = args[0].(context.Context)
+		}
+		var arg1 int64
+		if args[1] != nil {
+			arg1 = args[1].(int64)
+		}
+		var arg2 []int64
+		if args[2] != nil {
+			arg2 = args[2].([]int64)
+		}
+		run(
+			arg0,
+			arg1,
+			arg2,
+		)
+	})
+	return _c
+}
+
+func (_c *MockFileServiceInterface_OpenZipStream_Call) Return(zipStream *file.ZipStream, err error) *MockFileServiceInterface_OpenZipStream_Call {
+	_c.Call.Return(zipStream, err)
+	return _c
+}
+
+func (_c *MockFileServiceInterface_OpenZipStream_Call) RunAndReturn(run func(ctx context.Context, userID int64, ids []int64) (*file.ZipStream, error)) *MockFileServiceInterface_OpenZipStream_Call {
+	_c.Call.Return(run)
+	return _c
+}
+
 // Purge provides a mock function for the type MockFileServiceInterface
 func (_mock *MockFileServiceInterface) Purge(ctx context.Context, userID int64, ids []int64) error {
 	ret := _mock.Called(ctx, userID, ids)
@@ -1864,23 +1938,23 @@ func (_c *MockFileServiceInterface_Rename_Call) RunAndReturn(run func(ctx contex
 }
 
 // RequestZip provides a mock function for the type MockFileServiceInterface
-func (_mock *MockFileServiceInterface) RequestZip(ctx context.Context, userID int64, ids []int64) (*file.Download, error) {
+func (_mock *MockFileServiceInterface) RequestZip(ctx context.Context, userID int64, ids []int64) (*file.ZipRequest, error) {
 	ret := _mock.Called(ctx, userID, ids)
 
 	if len(ret) == 0 {
 		panic("no return value specified for RequestZip")
 	}
 
-	var r0 *file.Download
+	var r0 *file.ZipRequest
 	var r1 error
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) (*file.Download, error)); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) (*file.ZipRequest, error)); ok {
 		return returnFunc(ctx, userID, ids)
 	}
-	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) *file.Download); ok {
+	if returnFunc, ok := ret.Get(0).(func(context.Context, int64, []int64) *file.ZipRequest); ok {
 		r0 = returnFunc(ctx, userID, ids)
 	} else {
 		if ret.Get(0) != nil {
-			r0 = ret.Get(0).(*file.Download)
+			r0 = ret.Get(0).(*file.ZipRequest)
 		}
 	}
 	if returnFunc, ok := ret.Get(1).(func(context.Context, int64, []int64) error); ok {
@@ -1927,12 +2001,12 @@ func (_c *MockFileServiceInterface_RequestZip_Call) Run(run func(ctx context.Con
 	return _c
 }
 
-func (_c *MockFileServiceInterface_RequestZip_Call) Return(download *file.Download, err error) *MockFileServiceInterface_RequestZip_Call {
-	_c.Call.Return(download, err)
+func (_c *MockFileServiceInterface_RequestZip_Call) Return(zipRequest *file.ZipRequest, err error) *MockFileServiceInterface_RequestZip_Call {
+	_c.Call.Return(zipRequest, err)
 	return _c
 }
 
-func (_c *MockFileServiceInterface_RequestZip_Call) RunAndReturn(run func(ctx context.Context, userID int64, ids []int64) (*file.Download, error)) *MockFileServiceInterface_RequestZip_Call {
+func (_c *MockFileServiceInterface_RequestZip_Call) RunAndReturn(run func(ctx context.Context, userID int64, ids []int64) (*file.ZipRequest, error)) *MockFileServiceInterface_RequestZip_Call {
 	_c.Call.Return(run)
 	return _c
 }

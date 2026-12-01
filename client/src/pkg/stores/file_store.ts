@@ -153,6 +153,13 @@ export const useFileStore = defineStore("file", {
             return apiClient.url(`${this.downloadPrefix}/${id}/file`);
         },
 
+        // A link, not a request: the browser saves the zip as the server writes it. The server reads one ids key for
+        // each id, which the params of apiClient.url do not write.
+        zipStreamUrl(ids: number[]): string {
+            const query = new URLSearchParams(ids.map((id) => ["ids", String(id)]));
+            return `${apiClient.url(`${this.downloadPrefix}/stream`)}?${query.toString()}`;
+        },
+
         async hide(form: ItemsForm): Promise<SuccessResponse> {
             const response = await apiClient.post<SuccessResponse>(`${this.apiPrefix}/hide`, form);
             return response.data;

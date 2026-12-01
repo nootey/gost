@@ -26,12 +26,18 @@ const (
 // maxTreeBodyBytes caps the body of a folder upload's tree: room for the most folders at a long path each.
 const maxTreeBodyBytes = 16 << 20
 
+// zipStreamIdle is how long a streamed zip waits for the browser to take more bytes. The stream itself has no time
+// limit, because a big zip on a slow link runs for hours.
+const zipStreamIdle = 10 * time.Minute
+
 var errInvalidBody = apperr.New(apperr.KindInvalid, "invalid request body")
 
 type FileHandler struct {
 	service  FileServiceInterface
 	download config.DownloadConfig
 	resp     *apperr.Responder
+	// streamWhy ends the message of a zip that streams, for each reason.
+	streamWhy map[ZipStreamReason]string
 }
 
 func NewFileHandler(srv FileServiceInterface, download config.DownloadConfig, resp *apperr.Responder) *FileHandler {
@@ -39,6 +45,10 @@ func NewFileHandler(srv FileServiceInterface, download config.DownloadConfig, re
 		service:  srv,
 		download: download,
 		resp:     resp,
+		streamWhy: map[ZipStreamReason]string{
+			ZipOverCap: "it is larger than the " + utils.FormatSize(download.MaxZipMB<<20) + " limit for zips the server builds",
+			ZipNoRoom:  "the server has no disk space to build it",
+		},
 	}
 }
 
@@ -210,16 +220,60 @@ func (h *FileHandler) RequestZip(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	dl, err := h.service.RequestZip(r.Context(), userID, req.IDs)
+	zr, err := h.service.RequestZip(r.Context(), userID, req.IDs)
 	if err != nil {
 		h.resp.Error(w, r, err)
 		return
 	}
 
-	h.resp.JSON(w, http.StatusAccepted, DownloadResponse{
-		SuccessResponse: apperr.SuccessResponse{Title: "Success", Message: "Preparing " + dl.Name + "."},
-		Download:        dl,
+	if zr.Download != nil {
+		h.resp.JSON(w, http.StatusAccepted, DownloadResponse{
+			SuccessResponse: apperr.SuccessResponse{Title: "Success", Message: "Preparing " + zr.Name + "."},
+			Download:        zr.Download,
+		})
+		return
+	}
+
+	h.resp.JSON(w, http.StatusOK, DownloadResponse{
+		SuccessResponse: apperr.SuccessResponse{
+			Title:   "Success",
+			Message: zr.Name + " downloads straight to your browser, because " + h.streamWhy[zr.Stream] + ".",
+		},
+		Stream: true,
 	})
+}
+
+// StreamZip sends a zip as it reads the files, for a zip the server does not build. Errors before the first byte get
+// a normal answer. After that the status is sent, so an error aborts the connection, and the browser shows a failed
+// download, not a cut zip that looks whole.
+func (h *FileHandler) StreamZip(w http.ResponseWriter, r *http.Request) {
+	userID, ok := middleware.GetUserID(r)
+	if !ok {
+		h.resp.Error(w, r, apperr.New(apperr.KindUnauthorized, "unauthenticated"))
+		return
+	}
+
+	ids, err := utils.QueryIDs(r, "ids")
+	if err != nil {
+		h.resp.Error(w, r, err)
+		return
+	}
+
+	stream, err := h.service.OpenZipStream(r.Context(), userID, ids)
+	if err != nil {
+		h.resp.Error(w, r, err)
+		return
+	}
+
+	header := w.Header()
+	header.Set("Content-Type", "application/zip")
+	header.Set("Content-Disposition", mime.FormatMediaType("attachment", map[string]string{"filename": stream.Name}))
+	header.Set("X-Content-Type-Options", "nosniff")
+	header.Set("Content-Security-Policy", "sandbox")
+	header.Set("Cache-Control", "no-store")
+	if err := stream.Write(r.Context(), utils.NewIdleWriter(w, zipStreamIdle)); err != nil {
+		panic(http.ErrAbortHandler)
+	}
 }
 
 func (h *FileHandler) ListDownloads(w http.ResponseWriter, r *http.Request) {
@@ -235,7 +289,7 @@ func (h *FileHandler) ListDownloads(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	h.resp.JSON(w, http.StatusOK, DownloadList{Downloads: list})
+	h.resp.JSON(w, http.StatusOK, DownloadList{Downloads: list, MaxZipBytes: h.download.MaxZipMB << 20})
 }
 
 // ListRecents sends the user's newest added or changed files, newest first.

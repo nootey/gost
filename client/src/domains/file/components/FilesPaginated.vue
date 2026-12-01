@@ -243,7 +243,8 @@ function notOneTarget(): boolean {
 }
 
 // One file is a plain download. A folder or many items come as a zip that a job builds. The zip waits in the downloads
-// list in the header. The items are read before the first await, because the menu clears its target when it hides.
+// list in the header. A zip the server does not build streams straight to the browser. The items are read before the
+// first await, because the menu clears its target when it hides.
 async function downloadMenuTargets(): Promise<void> {
     const items = menuTargets.value;
     if (items.length === 0) return;
@@ -251,9 +252,14 @@ async function downloadMenuTargets(): Promise<void> {
         startDownload(fileStore.downloadUrl(items[0].id));
         return;
     }
+    const ids = items.map((item) => item.id);
     try {
-        const response = await fileStore.requestZip({ ids: items.map((item) => item.id) });
-        downloadStore.add(response.download);
+        const response = await fileStore.requestZip({ ids });
+        if (response.download) {
+            downloadStore.add(response.download);
+        } else {
+            startDownload(fileStore.zipStreamUrl(ids));
+        }
         toastStore.successResponseToast(response);
     } catch (error) {
         toastStore.errorResponseToast(error);

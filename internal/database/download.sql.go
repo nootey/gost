@@ -27,19 +27,26 @@ func (q *Queries) CountBuildingDownloads(ctx context.Context, userID int64) (int
 }
 
 const createDownload = `-- name: CreateDownload :one
-INSERT INTO downloads (user_id, name, item_ids)
-VALUES ($1, $2, $3::bigint[])
+INSERT INTO downloads (user_id, name, item_ids, size_bytes)
+VALUES ($1, $2, $3::bigint[], $4)
     RETURNING id, user_id, name, item_ids, storage_key, size_bytes, error, created_at, ready_at, downloaded_at
 `
 
 type CreateDownloadParams struct {
-	UserID  int64   `json:"user_id"`
-	Name    string  `json:"name"`
-	ItemIds []int64 `json:"item_ids"`
+	UserID    int64   `json:"user_id"`
+	Name      string  `json:"name"`
+	ItemIds   []int64 `json:"item_ids"`
+	SizeBytes int64   `json:"size_bytes"`
 }
 
+// size_bytes is the bytes of the files in the zip. The finish writes the size of the zip.
 func (q *Queries) CreateDownload(ctx context.Context, arg CreateDownloadParams) (Download, error) {
-	row := q.db.QueryRowContext(ctx, createDownload, arg.UserID, arg.Name, pq.Array(arg.ItemIds))
+	row := q.db.QueryRowContext(ctx, createDownload,
+		arg.UserID,
+		arg.Name,
+		pq.Array(arg.ItemIds),
+		arg.SizeBytes,
+	)
 	var i Download
 	err := row.Scan(
 		&i.ID,
@@ -278,16 +285,14 @@ func (q *Queries) ListUnknownZipKeys(ctx context.Context, keys []string) ([]stri
 	return items, nil
 }
 
-const lockUserDownloads = `-- name: LockUserDownloads :exec
-SELECT id FROM users
-WHERE id = $1
-FOR NO KEY UPDATE
+const lockDownloads = `-- name: LockDownloads :exec
+SELECT pg_advisory_xact_lock(hashtext('downloads'), 0)
 `
 
-// Makes one user's zip requests run one at a time, so two at once cannot both pass the limit on building zips.
-// FOR NO KEY UPDATE does not block the foreign key checks of rows that point at the user.
-func (q *Queries) LockUserDownloads(ctx context.Context, userID int64) error {
-	_, err := q.db.ExecContext(ctx, lockUserDownloads, userID)
+// Makes zip requests run one at a time, so two at once cannot both pass the limit on building zips, or both count on
+// the same free disk space. The two-key form never meets the one-key tree locks (LockUserTree).
+func (q *Queries) LockDownloads(ctx context.Context) error {
+	_, err := q.db.ExecContext(ctx, lockDownloads)
 	return err
 }
 
@@ -309,4 +314,18 @@ type MarkDownloadedParams struct {
 func (q *Queries) MarkDownloaded(ctx context.Context, arg MarkDownloadedParams) error {
 	_, err := q.db.ExecContext(ctx, markDownloaded, arg.ID, arg.UserID)
 	return err
+}
+
+const sumBuildingDownloadBytes = `-- name: SumBuildingDownloadBytes :one
+SELECT COALESCE(SUM(size_bytes), 0)::bigint FROM downloads
+WHERE ready_at IS NULL
+  AND error IS NULL
+`
+
+// The bytes of the files in the zips that still build, of all users. Their jobs still write them to the disk.
+func (q *Queries) SumBuildingDownloadBytes(ctx context.Context) (int64, error) {
+	row := q.db.QueryRowContext(ctx, sumBuildingDownloadBytes)
+	var column_1 int64
+	err := row.Scan(&column_1)
+	return column_1, err
 }

@@ -284,6 +284,13 @@ func setupRouter(
 			r.Get("/files/{id}/preview", h.File.Preview)
 			r.Get("/downloads/{id}/file", h.File.DownloadZip)
 		})
+
+		// Streamed zips: no request timeout, the handler moves the write deadline on
+		r.Group(func(r chi.Router) {
+			r.Use(authMiddleware.WebClientAuthentication)
+
+			r.Get("/downloads/stream", h.File.StreamZip)
+		})
 	})
 
 	logger.Info("router configured")

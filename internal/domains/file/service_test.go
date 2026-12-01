@@ -2057,8 +2057,7 @@ func (s *FileServiceTestSuite) TestSetHidden_ZipAndCopyKeepHiddenItems() {
 	secret := s.upload(userID, 0, "secret.txt", "s")
 	s.Require().NoError(svc.SetHidden(context.Background(), userID, []int64{h.ID, secret.ID}, true))
 
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
 	s.workZipJobs()
 	s.Equal([]string{"Docs/", "Docs/h.txt=hidden", "Docs/v.txt=shown"}, s.zipEntries(userID, dl.ID))
 
@@ -2355,16 +2354,23 @@ func (s *FileServiceTestSuite) TestOpenPreview_NoPreview() {
 	s.NoDirExists(s.previewDir())
 }
 
+// A building download holds the bytes of the files in it, so the next request counts them as taken disk space.
 func (s *FileServiceTestSuite) TestRequestZip_AddsDownloadAndJob() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
+	s.upload(userID, docs.ID, "a.txt", "alpha")
 
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID, docs.ID})
+	zr, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID, docs.ID})
 
 	s.Require().NoError(err)
+	s.Equal("Docs.zip", zr.Name)
+	s.Empty(zr.Stream)
+	dl := zr.Download
+	s.Require().NotNil(dl)
 	s.Equal("Docs.zip", dl.Name)
 	s.Equal(file.DownloadBuilding, dl.State)
+	s.Equal(int64(5), dl.SizeBytes)
 	s.Equal([]jobs.BuildZipArgs{{UserID: userID, DownloadID: dl.ID}}, s.zipJobs())
 	var queue string
 	s.Require().NoError(s.TC.DB.QueryRowContext(context.Background(),
@@ -2396,11 +2402,13 @@ func (s *FileServiceTestSuite) TestRequestZip_Names() {
 		{[]int64{a.ID, c.ID}, "Download.zip"},
 	}
 	for _, tc := range cases {
-		dl, err := svc.RequestZip(context.Background(), userID, tc.ids)
+		zr, err := svc.RequestZip(context.Background(), userID, tc.ids)
 
 		s.Require().NoError(err)
-		s.Equal(tc.name, dl.Name, tc.ids)
-		s.endDownload(dl.ID)
+		s.Equal(tc.name, zr.Name, tc.ids)
+		s.Require().NotNil(zr.Download)
+		s.Equal(tc.name, zr.Download.Name, tc.ids)
+		s.endDownload(zr.Download.ID)
 	}
 }
 
@@ -2449,8 +2457,7 @@ func (s *FileServiceTestSuite) TestRequestZip_LimitPerUser() {
 	bobDocs := s.createFolder(bob, 0, "Docs")
 	var first int64
 	for i := range 3 {
-		dl, err := svc.RequestZip(context.Background(), alice, []int64{aliceDocs.ID})
-		s.Require().NoError(err)
+		dl := s.requestZip(alice, []int64{aliceDocs.ID})
 		if i == 0 {
 			first = dl.ID
 		}
@@ -2462,15 +2469,13 @@ func (s *FileServiceTestSuite) TestRequestZip_LimitPerUser() {
 	s.Equal(http.StatusConflict, status)
 	s.Equal("wait for your other downloads to finish", msg)
 
-	_, err = svc.RequestZip(context.Background(), bob, []int64{bobDocs.ID})
-	s.Require().NoError(err)
+	s.requestZip(bob, []int64{bobDocs.ID})
 
 	s.Require().NoError(svc.FailZip(context.Background(), alice, first))
-	_, err = svc.RequestZip(context.Background(), alice, []int64{aliceDocs.ID})
-	s.Require().NoError(err)
+	s.requestZip(alice, []int64{aliceDocs.ID})
 }
 
-// Many requests at once wait for each other on the user lock, so only the limit of them gets in.
+// Many requests at once wait for each other on the downloads lock, so only the limit of them gets in.
 func (s *FileServiceTestSuite) TestRequestZip_LimitHoldsUnderRace() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
@@ -2495,9 +2500,95 @@ func (s *FileServiceTestSuite) TestRequestZip_LimitHoldsUnderRace() {
 	s.Equal(3, s.downloadRows())
 }
 
-func (s *FileServiceTestSuite) TestBuildZip_FoldersAndFiles() {
+// Files over the cap (1 MB in the tests) get no download and no job. The answer says to stream them.
+func (s *FileServiceTestSuite) TestRequestZip_StreamsOverTheCap() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
+	docs := s.createFolder(userID, 0, "Docs")
+	for _, name := range []string{"a.bin", "b.bin"} {
+		_, err := s.finishUpload(userID, docs.ID, name, strings.Repeat("x", 600<<10))
+		s.Require().NoError(err)
+	}
+
+	zr, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
+
+	s.Require().NoError(err)
+	s.Equal(&file.ZipRequest{Name: "Docs.zip", Stream: file.ZipOverCap}, zr)
+	s.Equal(0, s.downloadRows())
+	s.Empty(s.zipJobs())
+	s.Equal([]map[string]any{{"user_id": userID, "reason": "over_cap", "bytes": int64(2 * (600 << 10))}},
+		s.logs("a zip streams instead"))
+}
+
+// A stream holds what a build holds, and has no cap: the files pass the 1 MB cap of the tests. It keeps nothing.
+func (s *FileServiceTestSuite) TestOpenZipStream_WritesTheZip() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	docs := s.createFolder(userID, 0, "Docs")
+	sub := s.createFolder(userID, docs.ID, "Sub")
+	a, b := strings.Repeat("a", 600<<10), strings.Repeat("b", 600<<10)
+	for name, content := range map[string]string{"a.bin": a, "b.bin": b} {
+		_, err := s.finishUpload(userID, docs.ID, name, content)
+		s.Require().NoError(err)
+	}
+	s.upload(userID, sub.ID, "c.txt", "gamma")
+
+	stream, err := svc.OpenZipStream(context.Background(), userID, []int64{docs.ID, docs.ID})
+	s.Require().NoError(err)
+	var buf bytes.Buffer
+	s.Require().NoError(stream.Write(context.Background(), &buf))
+
+	s.Equal("Docs.zip", stream.Name)
+	s.Equal([]string{"Docs/", "Docs/Sub/", "Docs/Sub/c.txt=gamma", "Docs/a.bin=" + a, "Docs/b.bin=" + b},
+		s.readZip(buf.Bytes()))
+	s.Equal(0, s.downloadRows())
+	s.Empty(s.zipJobs())
+	s.Empty(s.zipFiles())
+	s.Equal([]map[string]any{{
+		"user_id": userID, "files": int64(3), "folders": int64(2), "bytes": int64(2*(600<<10) + 5),
+	}}, s.logs("streamed a zip"))
+}
+
+// A stream checks the items the same way a request does.
+func (s *FileServiceTestSuite) TestOpenZipStream_ChecksTheItems() {
+	alice := s.seedUserWithEmail("alice@example.com")
+	bob := s.seedUserWithEmail("bob@example.com")
+	svc := s.TC.Services.FileService
+	mine := s.upload(alice, 0, "mine.txt", "m")
+	bobFile := s.upload(bob, 0, "bob.txt", "b")
+	docs := s.createFolder(alice, 0, "Docs")
+	archive := s.createFolder(alice, 0, "Archive")
+	s.Require().NoError(svc.Copy(context.Background(), alice, archive.ID, []int64{docs.ID}))
+
+	cases := map[int64]string{999: "item not found", bobFile.ID: "item not found", s.copiesOf(docs.ID)[0]: "Docs is still copying"}
+	for id, msg := range cases {
+		_, err := svc.OpenZipStream(context.Background(), alice, []int64{mine.ID, id})
+
+		s.Equal(msg, s.errorMessage(err), id)
+	}
+}
+
+// A browser that stops the download makes the write fail. The stream stops there and logs it.
+func (s *FileServiceTestSuite) TestOpenZipStream_StopsWhenTheBrowserStops() {
+	userID := s.seedUser()
+	svc := s.TC.Services.FileService
+	docs := s.createFolder(userID, 0, "Docs")
+	_, err := s.finishUpload(userID, docs.ID, "a.bin", strings.Repeat("x", 600<<10))
+	s.Require().NoError(err)
+	stream, err := svc.OpenZipStream(context.Background(), userID, []int64{docs.ID})
+	s.Require().NoError(err)
+	pr, pw := io.Pipe()
+	s.Require().NoError(pr.Close())
+
+	err = stream.Write(context.Background(), pw)
+
+	s.Require().ErrorIs(err, io.ErrClosedPipe)
+	s.Len(s.logs("a streamed zip stopped"), 1)
+	s.Empty(s.logs("streamed a zip"))
+}
+
+func (s *FileServiceTestSuite) TestBuildZip_FoldersAndFiles() {
+	userID := s.seedUser()
 	docs := s.createFolder(userID, 0, "Docs")
 	sub := s.createFolder(userID, docs.ID, "Sub")
 	s.createFolder(userID, docs.ID, "Empty")
@@ -2505,8 +2596,7 @@ func (s *FileServiceTestSuite) TestBuildZip_FoldersAndFiles() {
 	s.upload(userID, sub.ID, "b.txt", "beta")
 	c := s.upload(userID, 0, "c.txt", "gamma")
 	s.upload(userID, 0, "left-out.txt", "x")
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID, c.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID, c.ID})
 
 	s.workZipJobs()
 
@@ -2525,7 +2615,6 @@ func (s *FileServiceTestSuite) TestBuildZip_FoldersAndFiles() {
 // still go in whole.
 func (s *FileServiceTestSuite) TestBuildZip_ManyPagesAndLevels() {
 	userID := s.seedUser()
-	svc := s.TC.Services.FileService
 	big := s.createFolder(userID, 0, "Big")
 	for _, insert := range []string{
 		`INSERT INTO files (user_id, parent_id, name, storage_key, content_type, size_bytes)
@@ -2540,8 +2629,7 @@ func (s *FileServiceTestSuite) TestBuildZip_ManyPagesAndLevels() {
 		s.Require().NoError(err)
 	}
 	s.writeSeededBytes(userID)
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{big.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{big.ID})
 
 	s.workZipJobs()
 
@@ -2564,8 +2652,7 @@ func (s *FileServiceTestSuite) TestBuildZip_LeavesOutCopyingAndLostFiles() {
 	s.Require().NoError(svc.Copy(context.Background(), userID, docs.ID, []int64{photos.ID}))
 	lost := s.seedFile(userID, "lost.txt")
 	s.Require().NoError(svc.Move(context.Background(), userID, docs.ID, []int64{lost}))
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
 
 	s.workZipJobs()
 
@@ -2576,13 +2663,11 @@ func (s *FileServiceTestSuite) TestBuildZip_LeavesOutCopyingAndLostFiles() {
 // Names in one folder are unique, but items from two folders can share one. The second gets a free name.
 func (s *FileServiceTestSuite) TestBuildZip_SameNameFromTwoFolders() {
 	userID := s.seedUser()
-	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
 	other := s.createFolder(userID, 0, "Other")
 	first := s.upload(userID, docs.ID, "a.txt", "one")
 	second := s.upload(userID, other.ID, "a.txt", "two")
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{first.ID, second.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{first.ID, second.ID})
 
 	s.workZipJobs()
 
@@ -2591,22 +2676,21 @@ func (s *FileServiceTestSuite) TestBuildZip_SameNameFromTwoFolders() {
 }
 
 // The test cap is 1 MB. The zip fails at once, because another run would stop at the same place.
+// The request checked the files, but they grew past the cap before the job ran.
 func (s *FileServiceTestSuite) TestBuildZip_OverTheSizeCap() {
 	userID := s.seedUser()
-	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
-	for _, name := range []string{"a.bin", "b.bin"} {
-		_, err := s.finishUpload(userID, docs.ID, name, strings.Repeat("x", 600<<10))
-		s.Require().NoError(err)
-	}
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
+	_, err := s.finishUpload(userID, docs.ID, "a.bin", strings.Repeat("x", 600<<10))
+	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
+	_, err = s.finishUpload(userID, docs.ID, "b.bin", strings.Repeat("x", 600<<10))
 	s.Require().NoError(err)
 
 	s.workZipJobs()
 
 	got := s.download(userID, dl.ID)
 	s.Equal(file.DownloadFailed, got.State)
-	s.Equal("the zip is larger than the 1 MB limit", got.Error)
+	s.Equal("the zip grew past the 1.0 MB limit. Download it again to get it straight to your browser", got.Error)
 	s.Empty(s.zipFiles())
 	s.Len(s.logs("stopped a zip over the size cap"), 1)
 }
@@ -2617,8 +2701,7 @@ func (s *FileServiceTestSuite) TestBuildZip_FailsAfterLastAttempt() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
 	worker := jobs.NewBuildZipWorker(svc)
 	stopped, cancel := context.WithCancel(context.Background())
 	cancel()
@@ -2644,12 +2727,10 @@ func (s *FileServiceTestSuite) TestBuildZip_SkipsFailedAndGoneDownloads() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
-	failed, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
-	gone, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	failed := s.requestZip(userID, []int64{docs.ID})
+	gone := s.requestZip(userID, []int64{docs.ID})
 	s.Require().NoError(svc.FailZip(context.Background(), userID, failed.ID))
-	_, err = s.TC.DB.ExecContext(context.Background(), `DELETE FROM downloads WHERE id = $1`, gone.ID)
+	_, err := s.TC.DB.ExecContext(context.Background(), `DELETE FROM downloads WHERE id = $1`, gone.ID)
 	s.Require().NoError(err)
 
 	s.workZipJobs()
@@ -2667,10 +2748,9 @@ func (s *FileServiceTestSuite) TestOpenZip() {
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(alice, 0, "Docs")
 	s.upload(alice, docs.ID, "a.txt", "alpha")
-	dl, err := svc.RequestZip(context.Background(), alice, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(alice, []int64{docs.ID})
 
-	_, err = svc.OpenZip(context.Background(), alice, dl.ID)
+	_, err := svc.OpenZip(context.Background(), alice, dl.ID)
 	status, msg := apperr.Resolve(err)
 	s.Equal(http.StatusConflict, status)
 	s.Equal("the zip is not ready yet", msg)
@@ -2712,15 +2792,12 @@ func (s *FileServiceTestSuite) TestListDownloads() {
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(alice, 0, "Docs")
 	s.upload(alice, docs.ID, "a.txt", "alpha")
-	ready, err := svc.RequestZip(context.Background(), alice, []int64{docs.ID})
-	s.Require().NoError(err)
+	ready := s.requestZip(alice, []int64{docs.ID})
 	s.workZipJobs()
-	building, err := svc.RequestZip(context.Background(), alice, []int64{docs.ID})
-	s.Require().NoError(err)
+	building := s.requestZip(alice, []int64{docs.ID})
 	s.ageDownload(ready.ID, 5, 3)
 	s.ageDownload(building.ID, 2, 0)
-	_, err = svc.RequestZip(context.Background(), bob, []int64{s.createFolder(bob, 0, "Bob").ID})
-	s.Require().NoError(err)
+	s.requestZip(bob, []int64{s.createFolder(bob, 0, "Bob").ID})
 
 	list, err := svc.ListDownloads(context.Background(), alice)
 
@@ -2764,8 +2841,7 @@ func (s *FileServiceTestSuite) TestRemoveDownload() {
 	docs := s.createFolder(alice, 0, "Docs")
 	s.upload(alice, docs.ID, "a.txt", "alpha")
 	request := func() int64 {
-		dl, err := svc.RequestZip(context.Background(), alice, []int64{docs.ID})
-		s.Require().NoError(err)
+		dl := s.requestZip(alice, []int64{docs.ID})
 		return dl.ID
 	}
 	ready := request()
@@ -2795,8 +2871,7 @@ func (s *FileServiceTestSuite) TestRemoveDownload_ZipThatDoesNotGo() {
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
 	s.upload(userID, docs.ID, "a.txt", "alpha")
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
 	s.workZipJobs()
 	// A dir that is not empty cannot go with a remove.
 	path := filepath.Join(s.TC.UploadDir, utils.ZipDir, s.zipFiles()[0])
@@ -2827,8 +2902,7 @@ func (s *FileServiceTestSuite) TestBuildZip_StopsWhenRemoved() {
 		_ = os.Remove(pipe)
 		_ = os.RemoveAll(filepath.Join(s.TC.UploadDir, utils.ZipDir))
 	})
-	dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	dl := s.requestZip(userID, []int64{docs.ID})
 
 	result := make(chan error, 1)
 	go func() {
@@ -4952,8 +5026,7 @@ func (s *FileServiceTestSuite) TestSweepDownloads_RemovesExpired() {
 	docs := s.createFolder(userID, 0, "Docs")
 	s.upload(userID, docs.ID, "a.txt", "a")
 	request := func() int64 {
-		dl, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-		s.Require().NoError(err)
+		dl := s.requestZip(userID, []int64{docs.ID})
 		return dl.ID
 	}
 	old, recent := request(), request()
@@ -4997,8 +5070,7 @@ func (s *FileServiceTestSuite) TestSweepDownloads_RemovesStrayFiles() {
 	svc := s.TC.Services.FileService
 	docs := s.createFolder(userID, 0, "Docs")
 	s.upload(userID, docs.ID, "a.txt", "a")
-	_, err := svc.RequestZip(context.Background(), userID, []int64{docs.ID})
-	s.Require().NoError(err)
+	s.requestZip(userID, []int64{docs.ID})
 	s.workZipJobs()
 	key := s.zipFiles()[0]
 	s.ageZipFile(key, 25)
@@ -5340,6 +5412,14 @@ func (s *FileServiceTestSuite) workCopyJobs() {
 	workJobs[jobs.CopyItemsArgs](s, jobs.NewCopyItemsWorker(s.TC.Services.FileService))
 }
 
+// requestZip asks for a zip that a job builds and returns its download.
+func (s *FileServiceTestSuite) requestZip(userID int64, ids []int64) *file.Download {
+	zr, err := s.TC.Services.FileService.RequestZip(context.Background(), userID, ids)
+	s.Require().NoError(err)
+	s.Require().NotNil(zr.Download, "the zip streams: %s", zr.Stream)
+	return zr.Download
+}
+
 func (s *FileServiceTestSuite) zipJobs() []jobs.BuildZipArgs {
 	return queuedJobs[jobs.BuildZipArgs](s)
 }
@@ -5358,6 +5438,11 @@ func (s *FileServiceTestSuite) zipEntries(userID, downloadID int64) []string {
 	defer func() { _ = content.Content.Close() }()
 	raw, err := io.ReadAll(content.Content)
 	s.Require().NoError(err)
+	return s.readZip(raw)
+}
+
+// readZip lists the entries of a zip, sorted: a folder as its name, a file as name=content. Every entry is stored.
+func (s *FileServiceTestSuite) readZip(raw []byte) []string {
 	zr, err := zip.NewReader(bytes.NewReader(raw), int64(len(raw)))
 	s.Require().NoError(err)
 

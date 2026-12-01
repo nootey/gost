@@ -67,6 +67,24 @@ func QueryChoice[T ~string](r *http.Request, key string, def T, choices ...T) (T
 	return raw, nil
 }
 
+// QueryIDs reads a list of ids from the query string, one key for each id, such as ids=3&ids=5. It takes the same
+// lists as ValidateIDs.
+func QueryIDs(r *http.Request, key string) ([]int64, error) {
+	values := r.URL.Query()[key]
+	ids := make([]int64, len(values))
+	for i, value := range values {
+		id, err := parseID(value, key)
+		if err != nil {
+			return nil, err
+		}
+		ids[i] = id
+	}
+	if err := ValidateIDs(ids, key); err != nil {
+		return nil, err
+	}
+	return ids, nil
+}
+
 // ValidateIDs checks a list of ids from a JSON body. A selection is one page, so it holds at most maxPageSize ids.
 func ValidateIDs(ids []int64, key string) error {
 	if len(ids) == 0 || len(ids) > maxPageSize || slices.ContainsFunc(ids, func(id int64) bool { return id < 1 }) {

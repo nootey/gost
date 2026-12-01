@@ -94,11 +94,14 @@ type UploadConfig struct {
 type DownloadConfig struct {
 	// TimeoutSeconds is how long one download request may take. A big file on a slow link needs much longer than other requests.
 	TimeoutSeconds int `mapstructure:"timeout_seconds" validate:"gt=0"`
-	// MaxZipMB caps one zip of a folder or many items. A zip takes as much disk space again as the files in it.
+	// MaxZipMB caps one zip the server builds and keeps. A zip takes as much disk space again as the files in it, so a
+	// bigger zip streams straight to the browser instead.
 	MaxZipMB int64 `mapstructure:"max_zip_mb" validate:"gt=0"`
 	// ZipCheckSeconds is how often a zip job checks that its download still exists, so a removed download stops its
 	// job. 0 checks before each entry and each chunk.
 	ZipCheckSeconds int `mapstructure:"zip_check_seconds" validate:"gte=0"`
+	// ZipDiskReserveMB is the disk space a zip build leaves free, so uploads and a database on the same disk keep room.
+	ZipDiskReserveMB int64 `mapstructure:"zip_disk_reserve_mb" validate:"gte=0"`
 }
 
 var cfg *Config
@@ -152,8 +155,9 @@ func setDefaults(v *viper.Viper) {
 	v.SetDefault("upload.timeout_seconds", 300)
 
 	v.SetDefault("download.timeout_seconds", 3600)
-	v.SetDefault("download.max_zip_mb", 10240)
+	v.SetDefault("download.max_zip_mb", 25600)
 	v.SetDefault("download.zip_check_seconds", 1)
+	v.SetDefault("download.zip_disk_reserve_mb", 1024)
 }
 
 func Load() error {
