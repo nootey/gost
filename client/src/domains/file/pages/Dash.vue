@@ -226,7 +226,7 @@ onMounted(getData);
             </p>
         </div>
 
-        <div class="grid gap-6 lg:grid-cols-2">
+        <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <section
                 class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6"
                 aria-labelledby="storage-title"
@@ -354,7 +354,7 @@ onMounted(getData);
                     <p class="text-sm text-fg-subtle">How the space your files take splits by type.</p>
                 </div>
 
-                <div v-if="dashboard" class="grid items-center gap-8 md:grid-cols-2">
+                <div v-if="dashboard" class="grid grid-cols-1 items-center gap-8 md:grid-cols-2">
                     <div class="relative mx-auto size-64 sm:size-72">
                         <svg viewBox="0 0 200 200" class="size-full -rotate-90" role="img" :aria-label="donutLabel">
                             <circle
@@ -401,7 +401,7 @@ onMounted(getData);
                         </li>
                     </ul>
                 </div>
-                <div v-else class="grid items-center gap-8 md:grid-cols-2">
+                <div v-else class="grid grid-cols-1 items-center gap-8 md:grid-cols-2">
                     <Skeleton shape="circle" size="18rem" class="mx-auto" />
                     <div class="flex flex-col gap-4">
                         <Skeleton v-for="row in 3" :key="row" height="2.25rem" />
