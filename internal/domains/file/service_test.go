@@ -1145,6 +1145,26 @@ func (s *FileServiceTestSuite) TestList_SortByEachColumn() {
 	}
 }
 
+// The default collation skips the dot, so it put "2.jpg" past "20.jpg". The name sort reads the digits as a number.
+// A page size of 2 sends the order through the cursor too.
+func (s *FileServiceTestSuite) TestList_SortByName_ReadsNumbers() {
+	userID := s.seedUser()
+	for _, name := range []string{"20.jpg", "2.jpg", "19.jpg", "10.jpg", "1.jpg", "img 9.png", "IMG 10.png"} {
+		s.seedFile(userID, name)
+	}
+	asc := []string{"1.jpg", "2.jpg", "10.jpg", "19.jpg", "20.jpg", "img 9.png", "IMG 10.png"}
+
+	for _, desc := range []bool{false, true} {
+		want := slices.Clone(asc)
+		if desc {
+			slices.Reverse(want)
+		}
+
+		pages := s.walkPages(userID, file.ListQuery{PageSize: 2, Sort: file.SortByName, Desc: desc})
+		s.Equal(want, slices.Concat(pages...), "desc=%t", desc)
+	}
+}
+
 func (s *FileServiceTestSuite) TestList_Search() {
 	userID := s.seedUser()
 	svc := s.TC.Services.FileService
