@@ -58,10 +58,12 @@ var fileList = utils.KeysetList[SortField]{
 	// filters rows the index found and needs no index of its own.
 	Where: "user_id = $1 AND COALESCE(parent_id, 0) = $2::bigint AND trashed_at IS NULL AND strpos(lower(name), lower($3::text)) > 0" +
 		" AND ($4::boolean OR hidden_at IS NULL)",
+	// natural_sort reads each run of digits in a name as one number, so 2 comes before 10. The list indexes sort by
+	// it, so every name key names it.
 	Sorts: map[SortField][]string{
-		SortByName:     {"lower(name)", "id"},
-		SortBySize:     {"size_bytes", "lower(name)", "id"},
-		SortByType:     {"content_type", "lower(name)", "id"},
+		SortByName:     {"lower(name) COLLATE natural_sort", "id"},
+		SortBySize:     {"size_bytes", "lower(name) COLLATE natural_sort", "id"},
+		SortByType:     {"content_type", "lower(name) COLLATE natural_sort", "id"},
 		SortByDate:     {"created_at", "id"},
 		SortByModified: {"updated_at", "id"},
 	},
@@ -76,9 +78,9 @@ var trashList = utils.KeysetList[SortField]{
 	// trash_root_id = id must stay as it is, so the trash index matches.
 	Where: "user_id = $1 AND trash_root_id = id AND purge_requested_at IS NULL",
 	Sorts: map[SortField][]string{
-		SortByName: {"lower(name)", "id"},
-		SortBySize: {"size_bytes", "lower(name)", "id"},
-		SortByType: {"content_type", "lower(name)", "id"},
+		SortByName: {"lower(name) COLLATE natural_sort", "id"},
+		SortBySize: {"size_bytes", "lower(name) COLLATE natural_sort", "id"},
+		SortByType: {"content_type", "lower(name) COLLATE natural_sort", "id"},
 		SortByDate: {"trashed_at", "id"},
 	},
 }
@@ -92,9 +94,9 @@ var favoriteList = utils.KeysetList[SortField]{
 	From:   "favorites fav JOIN files f ON f.id = fav.file_id",
 	Where:  "fav.user_id = $1 AND f.user_id = $1 AND f.trashed_at IS NULL AND ($2::boolean OR f.hidden_at IS NULL)",
 	Sorts: map[SortField][]string{
-		SortByName: {"lower(f.name)", "f.id"},
-		SortBySize: {"f.size_bytes", "lower(f.name)", "f.id"},
-		SortByType: {"f.content_type", "lower(f.name)", "f.id"},
+		SortByName: {"lower(f.name) COLLATE natural_sort", "f.id"},
+		SortBySize: {"f.size_bytes", "lower(f.name) COLLATE natural_sort", "f.id"},
+		SortByType: {"f.content_type", "lower(f.name) COLLATE natural_sort", "f.id"},
 		SortByDate: {"f.created_at", "f.id"},
 	},
 }
