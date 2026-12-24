@@ -20,7 +20,7 @@ The instructions below are for anyone that wants to run the app locally.
 - Node >= 22.12 and pnpm
 - PostgreSQL
 - Redis
-- Docker (`make run` starts the observability stack with Docker Compose)
+- Docker, for the optional observability stack (`COMPOSE_PROFILES=observability` in `.env`)
 
 ### Getting started
 
