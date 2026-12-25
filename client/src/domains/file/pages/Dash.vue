@@ -6,6 +6,7 @@ import { useToastStore } from "../../../pkg/stores/toast_store.ts";
 import vueHelper from "../../../pkg/utils/vue_helper.ts";
 import { dirLabel, folderRoute, namesDir } from "../../../pkg/utils/folder_route.ts";
 import { isViewable, shownName } from "../../../pkg/utils/item_view.ts";
+import { useCountUp } from "../../../pkg/utils/use_count_up.ts";
 import { useViewRoute } from "../../../pkg/utils/use_view_route.ts";
 import FileViewer from "../components/FileViewer.vue";
 import ItemIcon from "../components/ItemIcon.vue";
@@ -89,6 +90,8 @@ const availableBytes = computed<number>(() => {
     if (limitBytes.value === null) return freeBytes.value;
     return Math.max(0, Math.min(limitBytes.value - usedBytes.value, freeBytes.value));
 });
+const shownAvailable = useCountUp(() => availableBytes.value);
+const shownFiles = useCountUp(() => dashboard.value?.files.size_bytes ?? 0);
 const takenBytes = computed<number>(() => {
     if (limitBytes.value === null) return totalBytes.value - freeBytes.value;
     return usedBytes.value;
@@ -228,15 +231,15 @@ onMounted(getData);
 
         <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
             <section
-                class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6"
+                class="flex animate-rise flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 motion-reduce:animate-none sm:p-6"
                 aria-labelledby="storage-title"
             >
                 <div class="flex flex-col gap-1">
                     <h2 id="storage-title" class="text-sm font-medium text-fg-muted">Storage</h2>
                     <template v-if="dashboard">
                         <p class="flex flex-wrap items-baseline gap-x-2">
-                            <span class="text-4xl font-semibold tracking-tight text-fg">
-                                {{ vueHelper.formatBytes(availableBytes) }}
+                            <span class="text-4xl font-semibold tracking-tight text-fg tabular-nums">
+                                {{ vueHelper.formatBytes(Math.round(shownAvailable)) }}
                             </span>
                             <span class="text-base font-medium text-fg-muted">available</span>
                         </p>
@@ -253,7 +256,10 @@ onMounted(getData);
                         :value="meterValues"
                         :max="Math.max(capacityBytes, 1)"
                         aria-label="Storage use"
-                        :pt="{ meters: { class: 'gap-0.5 overflow-hidden rounded-full bg-inset' } }"
+                        :pt="{
+                            meters: { class: 'gap-0.5 overflow-hidden rounded-full bg-inset' },
+                            meter: { class: 'animate-fill motion-reduce:animate-none' },
+                        }"
                     >
                         <template #label>
                             <ul class="flex flex-col divide-y divide-edge">
@@ -305,7 +311,7 @@ onMounted(getData);
             </section>
 
             <section
-                class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6"
+                class="flex animate-rise flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 [animation-delay:80ms] motion-reduce:animate-none sm:p-6"
                 aria-labelledby="kinds-title"
             >
                 <div class="flex flex-col gap-1">
@@ -331,7 +337,7 @@ onMounted(getData);
                             :show-value="false"
                             :aria-label="`${row.label}: ${row.size}, ${row.shareLabel} of your files`"
                             class="h-2 bg-inset"
-                            :pt="{ value: { class: row.fill } }"
+                            :pt="{ value: { class: [row.fill, 'animate-fill motion-reduce:animate-none'] } }"
                         />
                     </li>
                 </ul>
@@ -346,7 +352,7 @@ onMounted(getData);
 
             <section
                 v-if="kindRows.length > 0 || (loading && !dashboard)"
-                class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6 lg:col-span-2"
+                class="flex animate-rise flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 [animation-delay:160ms] motion-reduce:animate-none sm:p-6 lg:col-span-2"
                 aria-labelledby="split-title"
             >
                 <div class="flex flex-col gap-1">
@@ -369,13 +375,13 @@ onMounted(getData);
                                 pathLength="100"
                                 :stroke-dasharray="`${slice.length} ${100 - slice.length}`"
                                 :stroke-dashoffset="-slice.offset"
-                                class="transition-opacity hover:opacity-80"
+                                class="animate-sweep transition-opacity hover:opacity-80 motion-reduce:animate-none"
                                 :class="slice.stroke"
                             />
                         </svg>
                         <div class="pointer-events-none absolute inset-0 flex flex-col items-center justify-center">
-                            <span class="text-3xl font-semibold tracking-tight text-fg">
-                                {{ vueHelper.formatBytes(dashboard.files.size_bytes) }}
+                            <span class="text-3xl font-semibold tracking-tight text-fg tabular-nums">
+                                {{ vueHelper.formatBytes(Math.round(shownFiles)) }}
                             </span>
                             <span class="text-sm text-fg-subtle">{{ countLabel(dashboard.files.files, "file") }}</span>
                         </div>
@@ -411,7 +417,7 @@ onMounted(getData);
 
             <section
                 v-if="largest.length > 0 || (loading && !dashboard)"
-                class="flex flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 sm:p-6 lg:col-span-2"
+                class="flex animate-rise flex-col gap-6 rounded-2xl border border-edge bg-panel p-5 [animation-delay:240ms] motion-reduce:animate-none sm:p-6 lg:col-span-2"
                 aria-labelledby="largest-title"
             >
                 <div class="flex flex-col gap-1">
