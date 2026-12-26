@@ -46,6 +46,11 @@ COPY --from=builder /app/bin/seed /usr/local/bin/seed
 # Copy migrations (if you have them in a migrations folder)
 COPY migrations ./migrations
 
+# Fixed uid: the mounted logs and uploads folders must belong to it. New volumes copy the owner from here
+RUN addgroup -g 1000 app && adduser -D -H -u 1000 -G app app \
+  && mkdir -p logs data/uploads && chown -R app:app logs data
+USER app
+
 # Health check
 HEALTHCHECK --interval=30s --timeout=5s --start-period=5s --retries=3 \
   CMD curl -f http://localhost:${SERVER_PORT:-8080}/health || exit 1
