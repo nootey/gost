@@ -60,29 +60,6 @@ Each start applies new migrations, so the first start also creates the schema.
 The API runs as a user with the fixed id `1000`, not as root. That user must own the `uploads` volume and the `logs/` folder.
 On each start, the `permissions` service gives it the files there that belong to another user, and then stops. A new setup needs no extra step.
 
-### Upgrade from a version that ran as root
-
-The files of an older version belong to root. Update `docker-compose.yaml` together with the images, because an older file has no `permissions` service.
-
-1. If `.env` has `APP_ENVIRONMENT=production` and `SEED_ROOT_PASSWORD=password`, change or empty `SEED_ROOT_PASSWORD`. The app does not start with that value. This does not change the password of a root user that already exists, so change that one in the app.
-2. Get the new `docker-compose.yaml`.
-3. Stop the old API, so it writes no more files as root, then start the new version:
-
-```sh
-docker compose stop api
-make docker-up
-```
-
-Without the source code, use `docker compose pull` and `docker compose up -d` in place of `make docker-up`.
-With many files, the first start takes longer.
-
-If the API log says `permission denied`, the files still belong to root. Change the owner by hand and start the API again:
-
-```sh
-docker compose run --rm --no-deps --user root --entrypoint chown api -R 1000:1000 /app/logs /app/data/uploads
-docker compose up -d
-```
-
 ## Run the stack
 
 `docker-compose.yaml` holds the app and the observability stack (Prometheus, Loki, Alloy and Grafana).
@@ -154,8 +131,6 @@ A host that only runs the published images needs these files from the repository
 - `.env`
 - `config/docker/` (Loki, Alloy, Grafana and the Prometheus rules), only with observability on
 - an empty `logs/` folder
-
-When you update from a version that ran as root, follow [these steps](#upgrade-from-a-version-that-ran-as-root).
 
 Start or update the stack from that folder:
 

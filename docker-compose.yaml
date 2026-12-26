@@ -51,7 +51,7 @@ services:
     networks:
       - app_network
 
-  # The API does not run as root. This gives it the files that root owns, such as those of an older version, then stops
+  # The API does not run as root. This gives it the files that root owns, then stops
   permissions:
     image: nootey/gost:latest
     user: root
