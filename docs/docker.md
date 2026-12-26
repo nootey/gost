@@ -55,11 +55,6 @@ To build from source instead, add `build=1`, for example `make docker-up build=1
 The `migrate` service runs `migrate up` before the API starts.
 Each start applies new migrations, so the first start also creates the schema.
 
-## File owner
-
-The API runs as a user with the fixed id `1000`, not as root. That user must own the `uploads` volume and the `logs/` folder.
-On each start, the `permissions` service gives it the files there that belong to another user, and then stops. A new setup needs no extra step.
-
 ## Run the stack
 
 `docker-compose.yaml` holds the app and the observability stack (Prometheus, Loki, Alloy and Grafana).
@@ -130,7 +125,6 @@ A host that only runs the published images needs these files from the repository
 - `docker-compose.yaml`
 - `.env`
 - `config/docker/` (Loki, Alloy, Grafana and the Prometheus rules), only with observability on
-- an empty `logs/` folder
 
 Start or update the stack from that folder:
 

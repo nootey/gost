@@ -5,11 +5,6 @@ services:
       context: .
       dockerfile: ./build/Dockerfile
 
-  permissions:
-    build:
-      context: .
-      dockerfile: ./build/Dockerfile
-
   api:
     build:
       context: .
