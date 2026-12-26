@@ -7,7 +7,7 @@ make migrate-up                          # run all migrations
 make migrate-down                        # roll back the last migration
 make migrate-create NAME=create_x_table  # add a new migration
 make migrate-fresh                       # drop, migrate and seed
-make seed                                # core data: roles, permissions, root user
+make seed                                # core data: roles, permissions, root user (needs SEED_ROOT_PASSWORD)
 ```
 
 Queries live in `internal/queries/`. Run `make sqlc` after you change them.

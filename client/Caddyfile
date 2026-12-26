@@ -2,6 +2,15 @@
 	root * /usr/share/caddy
 	encode gzip
 
+	# defer replaces the headers that the API also sets, so none goes out twice.
+	# SAMEORIGIN, not DENY: the viewer shows a PDF in a frame from the same address.
+	header {
+		defer
+		X-Content-Type-Options nosniff
+		Referrer-Policy strict-origin-when-cross-origin
+		X-Frame-Options SAMEORIGIN
+	}
+
 	handle /api/* {
 		reverse_proxy api:8080
 	}

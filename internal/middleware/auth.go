@@ -2,8 +2,9 @@ package middleware
 
 import (
 	"context"
-	"encoding/json"
+	"errors"
 	"gost/config"
+	"gost/internal/apperr"
 	"gost/internal/sessions"
 	"net/http"
 
@@ -26,16 +27,16 @@ type AuthMiddlewareInterface interface {
 }
 
 type AuthMiddleware struct {
-	store  *sessions.Store
-	cfg    *config.Config
-	logger *zap.Logger
+	store *sessions.Store
+	cfg   *config.Config
+	resp  *apperr.Responder
 }
 
 func NewAuthMiddleware(store *sessions.Store, cfg *config.Config, logger *zap.Logger) *AuthMiddleware {
 	return &AuthMiddleware{
-		store:  store,
-		cfg:    cfg,
-		logger: logger,
+		store: store,
+		cfg:   cfg,
+		resp:  apperr.NewResponder(logger),
 	}
 }
 
@@ -50,8 +51,12 @@ func (m *AuthMiddleware) WebClientAuthentication(next http.Handler) http.Handler
 		}
 
 		userID, err := m.store.Validate(r.Context(), cookie.Value)
-		if err != nil {
+		if errors.Is(err, sessions.ErrNotFound) {
 			m.respondUnauthorized(w, "unauthenticated")
+			return
+		}
+		if err != nil {
+			m.resp.Error(w, r, err)
 			return
 		}
 
@@ -110,16 +115,7 @@ func (m *AuthMiddleware) ClearSessionCookie(w http.ResponseWriter) {
 }
 
 func (m *AuthMiddleware) respondUnauthorized(w http.ResponseWriter, message string) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(http.StatusUnauthorized)
-
-	err := json.NewEncoder(w).Encode(map[string]string{
-		"title":   "Unauthorized",
-		"message": message,
-	})
-	if err != nil {
-		m.logger.Error("failed to encode unauthorized response", zap.Error(err))
-	}
+	m.resp.JSON(w, http.StatusUnauthorized, apperr.ErrorResponse{Title: "Unauthorized", Message: message})
 }
 
 // WithUserID stores userID in ctx, so tests can call handlers without the auth middleware.

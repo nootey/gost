@@ -72,7 +72,7 @@ services:
       - REDIS_PORT=6379
       - UPLOAD_DIR=/app/data/uploads
     volumes:
-      - ./logs:/app/logs
+      - logs:/app/logs
       - uploads:/app/data/uploads
     networks:
       - app_network
@@ -132,7 +132,8 @@ services:
       - --disable-reporting
     volumes:
       - ./config/docker/alloy/config.alloy:/etc/alloy/config.alloy:ro
-      - ./logs:/var/log/app:ro
+      # The API's log volume. make run sets LOGS_SOURCE to the folder of the API on your host
+      - ${LOGS_SOURCE:-logs}:/var/log/app:ro
       - alloy_data:/var/lib/alloy/data
     depends_on:
       - loki
@@ -190,6 +191,7 @@ volumes:
   alloy_data:
   grafana_data:
   uploads:
+  logs:
 
 networks:
   app_network:

@@ -25,7 +25,7 @@ These are the values to set for a deployment:
 | `DATABASE_NAME` | `gost` | Database name. |
 | `REDIS_PASSWORD` | empty | Redis password. Required in production. |
 | `SEED_ROOT_USER` | `root@local.host` | Email of the first user. |
-| `SEED_ROOT_PASSWORD` | `password` | Password of the first user. |
+| `SEED_ROOT_PASSWORD` | empty | Password of the first user. Empty: the seed does not create the user. Production does not accept `password`. |
 | `APP_ALLOW_SIGNUP` | `false` | Lets anyone who reaches the app make an account. |
 | `MAILER_HOST` | empty | SMTP server for email links. Empty writes the links to the API log. |
 | `COMPOSE_PROFILES` | empty | `observability` also starts Prometheus, Loki, Alloy and Grafana. See [Observability](#observability). |
@@ -64,7 +64,7 @@ The observability stack is off by default. To start the services, use:
 make docker-up
 ```
 
-For the first time setup, seed the root user after the first start.
+For the first time setup, set `SEED_ROOT_PASSWORD` in `.env`, then seed the root user after the first start.
 The seed makes the user from `SEED_ROOT_USER` and `SEED_ROOT_PASSWORD`, and skips a user that already exists.
 
 ```sh
@@ -125,7 +125,6 @@ A host that only runs the published images needs these files from the repository
 - `docker-compose.yaml`
 - `.env`
 - `config/docker/` (Loki, Alloy, Grafana and the Prometheus rules), only with observability on
-- an empty `logs/` folder
 
 Start or update the stack from that folder:
 
