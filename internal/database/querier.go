@@ -63,6 +63,7 @@ type Querier interface {
 	GetItemTotals(ctx context.Context, userID int64) (GetItemTotalsRow, error)
 	GetPermissionByName(ctx context.Context, name string) (Permission, error)
 	GetRoleByName(ctx context.Context, name string) (Role, error)
+	// Ignores case. Old accounts can differ only in case, so an exact match comes first.
 	GetUserByEmail(ctx context.Context, email string) (User, error)
 	GetUserByID(ctx context.Context, id int64) (User, error)
 	GetUserSettings(ctx context.Context, userID int64) (UserSetting, error)
