@@ -1,20 +1,5 @@
 import type { RouteRecordRaw } from "vue-router";
-import NotFound from "../../domains/index/NotFound.vue";
-import Dashboard from "../../domains/index/Dashboard.vue";
-import Trash from "../../domains/file/pages/Trash.vue";
-import Dash from "../../domains/file/pages/Dash.vue";
-import Favorites from "../../domains/file/pages/Favorites.vue";
-import Recents from "../../domains/file/pages/Recents.vue";
-import Activity from "../../domains/file/pages/Activity.vue";
-import Settings from "../../domains/user/pages/Settings.vue";
-import Users from "../../domains/user/pages/Users.vue";
-import FilesSettings from "../../domains/user/pages/settings/FilesSettings.vue";
-import AccountSettings from "../../domains/user/pages/settings/AccountSettings.vue";
 import Login from "../../domains/auth/pages/Login.vue";
-import SignUp from "../../domains/auth/pages/SignUp.vue";
-import ForgotPassword from "../../domains/auth/pages/ForgotPassword.vue";
-import ResetPassword from "../../domains/auth/pages/ResetPassword.vue";
-import ConfirmEmail from "../../domains/auth/pages/ConfirmEmail.vue";
 import { MANAGE_USERS } from "../utils/use_permissions.ts";
 
 declare module "vue-router" {
@@ -35,52 +20,60 @@ const routes: RouteRecordRaw[] = [
         path: "/",
         name: "dashboard",
         meta: { title: "Files", requiresAuth: true },
-        component: Dashboard,
+        component: () => import("../../domains/index/Dashboard.vue"),
     },
     {
         path: "/dash",
         name: "dash",
         meta: { title: "Dash", requiresAuth: true },
-        component: Dash,
+        component: () => import("../../domains/file/pages/Dash.vue"),
     },
     {
         path: "/recents",
         name: "recents",
         meta: { title: "Recent", requiresAuth: true },
-        component: Recents,
+        component: () => import("../../domains/file/pages/Recents.vue"),
     },
     {
         path: "/favorites",
         name: "favorites",
         meta: { title: "Favorites", requiresAuth: true },
-        component: Favorites,
+        component: () => import("../../domains/file/pages/Favorites.vue"),
     },
     {
         path: "/activity",
         name: "activity",
         meta: { title: "Activity", requiresAuth: true },
-        component: Activity,
+        component: () => import("../../domains/file/pages/Activity.vue"),
     },
     {
         path: "/trash",
         name: "trash",
         meta: { title: "Trash", requiresAuth: true },
-        component: Trash,
+        component: () => import("../../domains/file/pages/Trash.vue"),
     },
     {
         path: "/users",
         name: "users",
         meta: { title: "Users", requiresAuth: true, permsAny: [MANAGE_USERS] },
-        component: Users,
+        component: () => import("../../domains/user/pages/Users.vue"),
     },
     {
         path: "/settings",
         meta: { title: "Settings", requiresAuth: true },
-        component: Settings,
+        component: () => import("../../domains/user/pages/Settings.vue"),
         children: [
             { path: "", name: "settings", redirect: { name: "settings.files" } },
-            { path: "files", name: "settings.files", component: FilesSettings },
-            { path: "account", name: "settings.account", component: AccountSettings },
+            {
+                path: "files",
+                name: "settings.files",
+                component: () => import("../../domains/user/pages/settings/FilesSettings.vue"),
+            },
+            {
+                path: "account",
+                name: "settings.account",
+                component: () => import("../../domains/user/pages/settings/AccountSettings.vue"),
+            },
         ],
     },
     {
@@ -93,30 +86,30 @@ const routes: RouteRecordRaw[] = [
         path: "/signup",
         name: "sign.up",
         meta: { title: "Sign up", guestOnly: true, requiresSignup: true, hideNavigation: true },
-        component: SignUp,
+        component: () => import("../../domains/auth/pages/SignUp.vue"),
     },
     {
         path: "/forgot-password",
         name: "forgot.password",
         meta: { title: "Forgot password", guestOnly: true, hideNavigation: true },
-        component: ForgotPassword,
+        component: () => import("../../domains/auth/pages/ForgotPassword.vue"),
     },
     {
         path: "/reset-password",
         name: "reset.password",
         meta: { title: "Reset password", hideNavigation: true },
-        component: ResetPassword,
+        component: () => import("../../domains/auth/pages/ResetPassword.vue"),
     },
     {
         path: "/confirm-email",
         name: "confirm.email",
         meta: { title: "Confirm email", hideNavigation: true },
-        component: ConfirmEmail,
+        component: () => import("../../domains/auth/pages/ConfirmEmail.vue"),
     },
     {
         path: "/:pathMatch(.*)*",
         name: "NotFound",
-        component: NotFound,
+        component: () => import("../../domains/index/NotFound.vue"),
         meta: { title: "Not found" },
     },
 ];
